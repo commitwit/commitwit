@@ -1,0 +1,50 @@
+name: CommitWit Verify Receipt
+description: Downloads or builds CommitWit and verifies an embedded signed receipt against the PR head commit SHA.
+
+inputs:
+  receipt:
+    description: Base64-encoded CommitWit signed receipt JSON extracted from a PR comment.
+    required: true
+  sha:
+    description: Expected PR head commit SHA to verify against.
+    required: true
+  commitwit-ref:
+    description: Go module version or git ref for github.com/commitwit/commitwit (or "local" to build from ./cmd/commitwit).
+    required: false
+    default: latest
+  go-version:
+    description: Go toolchain version used to build CommitWit.
+    required: false
+    default: "1.26"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: ${{ inputs.go-version }}
+
+    - name: Build or install commitwit
+      shell: bash
+      env:
+        COMMITWIT_REF: ${{ inputs.commitwit-ref }}
+      run: |
+        set -euo pipefail
+        if [ "${COMMITWIT_REF}" = "local" ] && [ -d "./cmd/commitwit" ]; then
+          go build -o "${RUNNER_TEMP}/commitwit" ./cmd/commitwit
+        else
+          GOBIN="${RUNNER_TEMP}" go install "github.com/commitwit/commitwit/cmd/commitwit@${COMMITWIT_REF}"
+        fi
+
+    - name: Verify CommitWit receipt against PR head SHA
+      shell: bash
+      env:
+        RECEIPT_B64: ${{ inputs.receipt }}
+        EXPECTED_SHA: ${{ inputs.sha }}
+      run: |
+        set -euo pipefail
+        printf "%s" "${RECEIPT_B64}" | base64 --decode > "${RUNNER_TEMP}/commitwit-receipt.json"
+        "${RUNNER_TEMP}/commitwit" verify \
+          --receipt "${RUNNER_TEMP}/commitwit-receipt.json" \
+          --sha "${EXPECTED_SHA}"

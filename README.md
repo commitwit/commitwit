@@ -1,0 +1,91 @@
+# CommitWit
+
+CommitWit checks Claude Code session transcripts for false test-passing claims against what actually ran, signs an allowlist-only receipt bound to a git commit SHA, and renders a Markdown risk card for GitHub pull requests.
+
+## Install from source
+
+Requires Go 1.26 or later.
+
+```bash
+git clone https://github.com/commitwit/commitwit.git
+cd commitwit
+go build -o commitwit ./cmd/commitwit
+```
+
+Or install directly into `GOBIN`:
+
+```bash
+go install github.com/commitwit/commitwit/cmd/commitwit@latest
+```
+
+## Commands
+
+### 1. `commitwit check`
+
+Analyse a Claude Code session JSONL file (and optional hook collector `events.jsonl`) locally. Exits `0` when there are no findings, `1` when findings are present, and `2` on usage or I/O errors. Unknown test statuses are reported as notes, never as findings.
+
+```bash
+commitwit check --transcript session.jsonl [--events events.jsonl] [--json]
+```
+
+### 2. `commitwit receipt` and `commitwit verify`
+
+Generate an allowlist-only Ed25519-signed receipt bound to a git commit SHA (defaults to `git rev-parse HEAD`). On first use, CommitWit generates a local Ed25519 key pair at `~/.commitwit/key` (mode `0600`) and `~/.commitwit/key.pub` (mode `0644`). The receipt proves integrity, not identity.
+
+```bash
+commitwit receipt --transcript session.jsonl [--events events.jsonl] [--sha <sha>] [--key ~/.commitwit/key] [--out receipt.json]
+```
+
+Verify a receipt's Ed25519 signature (over canonical sorted-key JSON with `predicateType` `https://agentoutcome.org/predicate/v1`) and commit SHA binding. Exits `0` on success and `1` on tampering or SHA mismatch.
+
+```bash
+commitwit verify --receipt receipt.json --sha <sha> [--pubkey ~/.commitwit/key.pub]
+```
+
+### 3. `commitwit card`
+
+Render a Markdown PR risk card with headline counts, findings with status provenance labels, unknown-status notes, and the signed receipt embedded as a hidden HTML comment (`<!-- commitwit-receipt:v1 <base64> -->`).
+
+```bash
+# Print Markdown to stdout (nothing is sent anywhere)
+commitwit card --transcript session.jsonl [--events events.jsonl] [--sha <sha>]
+
+# Post to a PR via your local gh CLI (updates an existing CommitWit comment if present)
+commitwit card --transcript session.jsonl --post --pr 42
+```
+
+CommitWit never commits files to your repository.
+
+## GitHub Action
+
+`action/action.yml` provides a composite action and `action/example-workflow.yml` provides a two-job workflow (`detect` then `verify`) that runs with `GITHUB_TOKEN` using only `contents: read` and `pull-requests: read` permissions.
+
+## Privacy: what leaves your laptop
+
+Running `commitwit check`, `commitwit receipt`, `commitwit verify`, or `commitwit card` without `--post` performs no network requests; nothing leaves your laptop.
+
+When you run `commitwit card --post --pr <n>`, CommitWit invokes your local `gh` CLI to post or update a single comment on that GitHub pull request. **Only** the following data leaves your laptop in that PR comment:
+
+1. **The allowlisted receipt fields** (base64-encoded inside the hidden HTML comment):
+   - `schema_version` and `predicateType` (`https://agentoutcome.org/predicate/v1`)
+   - `commit_sha` and `tool_version`
+   - `transcript_sha256` (SHA-256 hash of the transcript file)
+   - `counts`: number of test runs, claims, code edits, non-code edits, findings (total and by check name), and unknown-status notes
+   - `runs`: per-run `status` (`pass` / `fail` / `unknown`), `status_source` (`hook exit code` / `transcript exit code` / `read from output` / `unknown`), and `piped` boolean
+   - `timestamps`: receipt generation time and earliest/latest transcript event timestamps
+   - `file_path_hashes`: SHA-256 hashes of edited file paths
+   - Envelope metadata: `algorithm` (`ed25519`), `public_key`, and `signature`
+2. **The PR card Markdown text**:
+   - Headline counts
+   - Finding check names, status provenance labels, and fixed finding descriptions (e.g. `files edited after the last passing run`)
+   - Unknown-status notes
+   - Per-run status/provenance table
+
+**What never leaves your laptop:**
+- Raw session transcripts, prompts, or assistant messages
+- Shell commands or command output
+- Source code or file contents
+- Clear-text file paths
+- Your Ed25519 private key (`~/.commitwit/key`)
+
+As a second line of defence, `commitwit receipt` scans the serialised receipt for common secret patterns (AWS keys, GitHub tokens, Slack tokens, private key headers, and high-entropy `key=` values) and refuses to emit if any match. Any secret-like string that would appear in card text is redacted to its first 4 characters followed by `…`.

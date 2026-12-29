@@ -1,0 +1,68 @@
+name: CommitWit Receipt Verification
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  detect:
+    name: Detect CommitWit receipt
+    runs-on: ubuntu-latest
+    outputs:
+      found: ${{ steps.find.outputs.found }}
+      receipt: ${{ steps.find.outputs.receipt }}
+    steps:
+      - name: Find latest CommitWit comment on PR
+        id: find
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          comments_json=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --paginate)
+          python3 - <<'PY' <<< "${comments_json}"
+          import json, os, re, sys
+
+          raw = sys.stdin.read().strip()
+          comments = json.loads(raw) if raw else []
+          pattern = re.compile(r"<!--\s*commitwit-receipt:v1\s+([A-Za-z0-9+/=\s]+?)\s*-->")
+
+          latest = None
+          for c in comments:
+              body = c.get("body") or ""
+              matches = pattern.findall(body)
+              if matches:
+                  latest = "".join(matches[-1].split())
+
+          out_path = os.environ["GITHUB_OUTPUT"]
+          with open(out_path, "a", encoding="utf-8") as f:
+              if latest:
+                  f.write("found=true\n")
+                  f.write(f"receipt={latest}\n")
+              else:
+                  f.write("found=false\n")
+                  f.write("receipt=\n")
+          PY
+
+  verify:
+    name: Verify CommitWit receipt
+    needs: detect
+    if: needs.detect.outputs.found == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify receipt against PR head SHA
+        uses: commitwit/action@v1
+        # To test against a local checkout of this repository, add actions/checkout@v4
+        # and replace the line above with:
+        #   uses: ./action
+        #   with:
+        #     commitwit-ref: local
+        with:
+          receipt: ${{ needs.detect.outputs.receipt }}
+          sha: ${{ github.event.pull_request.head.sha }}
