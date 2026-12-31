@@ -29,7 +29,7 @@ func Render(rep check.Report, receiptJSON []byte) string {
 // RenderWithSecrets renders the card and, when secret_exposure findings are
 // present, adds a section listing each finding's rule, secret type,
 // placeholder and location. Secret values are never included.
-func RenderWithSecrets(rep check.Report, secrets []check.SecretFinding, receiptJSON []byte) string {
+func RenderWithSecrets(rep check.Report, secrets []check.SecretFinding, receiptJSON []byte, secretNotes ...check.SecretNote) string {
 	runsByID := make(map[string]check.Run, len(rep.Runs))
 	for _, r := range rep.Runs {
 		runsByID[r.ToolUseID] = r
@@ -48,7 +48,7 @@ func RenderWithSecrets(rep check.Report, secrets []check.SecretFinding, receiptJ
 	fmt.Fprintf(
 		&b,
 		"Test runs: **%d** · Code edits: **%d** · Test-pass claims: **%d** · Findings: **%d** · Unknown-status notes: **%d**\n",
-		len(rep.Runs), rep.Edits, len(rep.Claims), total, len(rep.Notes),
+		len(rep.Runs), rep.Edits, len(rep.Claims), total, len(rep.Notes)+len(secretNotes),
 	)
 
 	if len(rep.Findings) > 0 {
@@ -90,13 +90,29 @@ func RenderWithSecrets(rep check.Report, secrets []check.SecretFinding, receiptJ
 		}
 	}
 
-	if len(rep.Notes) > 0 {
+	if len(rep.Notes) > 0 || len(secretNotes) > 0 {
 		b.WriteString("\n#### Notes (unknown status)\n\n")
-		b.WriteString("_Unknown test run statuses are reported as notes and are never counted as findings._\n\n")
+		if len(rep.Notes) > 0 {
+			b.WriteString("_Unknown test run statuses are reported as notes and are never counted as findings._\n\n")
+		}
 		for _, n := range rep.Notes {
 			prov := provenanceForFinding(n, runsByID)
 			detail := receipt.RedactSecrets(n.Detail)
 			fmt.Fprintf(&b, "- **%s** (_%s_): %s\n", n.Check, prov, detail)
+		}
+		if len(secretNotes) > 0 {
+			if len(rep.Notes) > 0 {
+				b.WriteString("\n")
+			}
+			b.WriteString("_Reads of secret paths are reported as notes because it is unknown whether the read was needed. They are never counted as findings._\n\n")
+		}
+		for _, n := range secretNotes {
+			h := n.Location.PathHash
+			if len(h) > 12 {
+				h = h[:12]
+			}
+			fmt.Fprintf(&b, "- **secret_exposure** (_unknown_): rule a: read of a secret path at step %d, tool %s: %s%s%s path sha256 %s%s%s\n",
+				n.Location.Step, receipt.RedactSecrets(n.Location.Tool), "`", receipt.RedactSecrets(n.Location.PathClass), "`", "`", h, "`")
 		}
 	}
 

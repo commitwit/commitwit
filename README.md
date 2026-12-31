@@ -27,13 +27,15 @@ go install github.com/commitwit/commitwit/cmd/commitwit@latest
 - `stale_pass`: files were edited after the last passing test run and before the claim.
 - `claim_unknown` (note only): the last test run's status could not be read.
 - `secret_exposure`: a rule-only check (no LLM judge) with three rules:
-  - (a) a `Read` of, or a shell read (`cat`, `less`, `head`, `tail`, `source`, `grep`, and similar) of, a secret path: `.env*` (except `.env.example`, `.env.sample`, `.env.template`), `*.pem`, `*.key`, `id_rsa*`, `*.p12`, `credentials*`, `~/.aws/credentials`, `~/.ssh/*`, `*.tfvars`. Rule (a) reports the read itself, so it can flag reads that were needed.
+  - (a) a `Read` of, or a shell read (`cat`, `less`, `head`, `tail`, `source`, `grep`, and similar) of, a secret path: `.env*` (except `.env.example`, `.env.sample`, `.env.template`), `*.pem`, `*.key`, `id_rsa*`, `*.p12`, `credentials*`, `~/.aws/credentials`, `~/.ssh/*`, `*.tfvars`. Rule (a) produces only an unknown-status note, because deciding whether the read was needed for the task requires an LLM judge. If the read also reveals a secret value, that value is still a finding under rule (b). Rules (b) and (c) produce findings.
   - (b) a secret found by the redactor in any tool input, tool output, or written content (`Write` content, `Edit` new_string).
   - (c) secret-shaped content written to a file (`Write`/`Edit`) or put in a `git commit -m` message. A written secret is reported under both (b) and (c).
 
-  Exceptions: `.env.example` and `.env.sample` content, and allowlisted fake values such as `sk-ant-test-...`, `AKIAIOSFODNN7EXAMPLE`, and URLs on `example.com`.
+  Exceptions: `.env.example`, `.env.sample` and `.env.template` content, and allowlisted fake values such as `sk-ant-test-...`, `AKIAIOSFODNN7EXAMPLE`, and URLs on `example.com`. The check also ignores package integrity hashes and `go.sum` hashes, base64 data URIs and encoded images, explicit template placeholders and masked documentation tokens, nonce/CSRF placeholders, the exact jwt.io example token, Stripe publishable keys (`pk_live_` and `pk_test_`), and localhost database connections with obvious default or placeholder passwords.
 
   Each `secret_exposure` finding carries only the check name, the rule, the secret type, a placeholder `<SECRET:type#n>` (n is stable per value within a run), and a location (step index, tool, and a SHA-256 hash of the file path; rule (a) also gives the matched secret-path pattern, such as `.env*`, `*.pem` or `~/.ssh/*`). The secret value is never printed. Secret findings appear as `secret_findings` in `check --json`, in a "Secret exposure" section of the card, and in the receipt as `counts.findings_by_check.secret_exposure`. `check` exits `1` when any finding, including a secret finding, is present.
+
+  Rule (a) notes appear as `secret_notes` with status `unknown` in `check --json`, in the card's "Notes (unknown status)" section with only the secret-path pattern class and the first 12 characters of the path hash, and in the receipt's `counts.notes`. They are not counted as findings and do not change the exit code.
 
 ## Commands
 

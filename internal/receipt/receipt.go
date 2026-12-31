@@ -118,6 +118,8 @@ type BuildInput struct {
 	// SecretFindings is the number of secret_exposure findings. It is counted
 	// in counts.findings and, when non-zero, in counts.findings_by_check.
 	SecretFindings int
+	// SecretNotes is the number of unknown-status rule (a) notes.
+	SecretNotes int
 }
 
 // Build constructs an allowlist-only Payload from a check report and transcript.
@@ -196,7 +198,7 @@ func Build(in BuildInput) (Payload, error) {
 			Edits:           in.Report.Edits,
 			NonCodeEdits:    in.Report.NonCodeEdits,
 			Findings:        len(in.Report.Findings) + in.SecretFindings,
-			Notes:           len(in.Report.Notes),
+			Notes:           len(in.Report.Notes) + in.SecretNotes,
 			FindingsByCheck: byCheck,
 		},
 		Runs: runs,

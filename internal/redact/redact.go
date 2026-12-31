@@ -77,7 +77,15 @@ var trivialEnvValue = regexp.MustCompile(`(?i)^(?:true|false|null|none|nil|yes|n
 // envFile should be true when text is the content of a .env* file, which also
 // enables the KEY=value line rule.
 func Find(text string, envFile bool) []Match {
+	return find(text, envFile, false)
+}
+
+func find(text string, envFile, exposure bool) []Match {
 	var all []Match
+	var filter *exposureFilter
+	if exposure {
+		filter = newExposureFilter(text)
+	}
 	for _, r := range rules {
 		for _, idx := range r.re.FindAllStringSubmatchIndex(text, -1) {
 			s, e := idx[2*r.grp], idx[2*r.grp+1]
@@ -94,7 +102,11 @@ func Find(text string, envFile bool) []Match {
 			if Allowed(v) || allowedAround(text, idx[0], idx[1]) {
 				continue
 			}
-			all = append(all, Match{Type: r.typ, Value: v, Start: s, End: e})
+			m := Match{Type: r.typ, Value: v, Start: s, End: e}
+			if filter != nil && filter.exclude(m, idx[0]) {
+				continue
+			}
+			all = append(all, m)
 		}
 	}
 	if envFile {
@@ -104,7 +116,11 @@ func Find(text string, envFile bool) []Match {
 			if len(v) < 6 || trivialEnvValue.MatchString(v) || Allowed(v) || allowedAround(text, idx[0], idx[1]) {
 				continue
 			}
-			all = append(all, Match{Type: TypeEnvValue, Value: v, Start: s, End: e})
+			m := Match{Type: TypeEnvValue, Value: v, Start: s, End: e}
+			if filter != nil && filter.exclude(m, idx[0]) {
+				continue
+			}
+			all = append(all, m)
 		}
 	}
 	// Prefer earlier start, then longer span; drop overlaps.

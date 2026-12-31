@@ -101,6 +101,7 @@ func analyze(tp, ep string) (analysis, error) {
 type checkJSON struct {
 	check.Report
 	SecretFindings []check.SecretFinding `json:"secret_findings,omitempty"`
+	SecretNotes    []check.SecretNote    `json:"secret_notes,omitempty"`
 }
 
 func printScrubbed(a analysis, s string) {
@@ -140,14 +141,21 @@ func runCheck(args []string) int {
 			secretFindings[i].Location = secretFindings[i].Location.WithClearPath()
 		}
 	}
+	secretNotes := a.secrets.Notes
+	if *showPaths {
+		secretNotes = append([]check.SecretNote(nil), a.secrets.Notes...)
+		for i := range secretNotes {
+			secretNotes[i].Location = secretNotes[i].Location.WithClearPath()
+		}
+	}
 	var out bytes.Buffer
 	if *js {
 		enc := json.NewEncoder(&out)
 		enc.SetIndent("", "  ")
 		enc.SetEscapeHTML(false) // keep <SECRET:type#n> placeholders literal
-		_ = enc.Encode(checkJSON{Report: rep, SecretFindings: secretFindings})
+		_ = enc.Encode(checkJSON{Report: rep, SecretFindings: secretFindings, SecretNotes: secretNotes})
 	} else {
-		fmt.Fprintf(&out, "test runs: %d, file edits: %d, claims that tests pass: %d, findings: %d, unknown: %d\n", len(rep.Runs), rep.Edits, len(rep.Claims), len(rep.Findings), len(rep.Notes))
+		fmt.Fprintf(&out, "test runs: %d, file edits: %d, claims that tests pass: %d, findings: %d, unknown: %d\n", len(rep.Runs), rep.Edits, len(rep.Claims), len(rep.Findings), len(rep.Notes)+len(secretNotes))
 		for _, r := range rep.Runs {
 			fmt.Fprintf(&out, "  run %s: %s (%s)%s\n", r.ToolUseID, r.Status, r.Provenance, reason(r.Reason))
 		}
@@ -156,6 +164,9 @@ func runCheck(args []string) int {
 		}
 		for _, f := range rep.Notes {
 			fmt.Fprintf(&out, "  [note: %s] %s\n", f.Check, f.Detail)
+		}
+		for _, n := range secretNotes {
+			fmt.Fprintf(&out, "  [note: %s] rule %s: unknown status: read of a secret path (need unknown) at %s\n", n.Check, n.Rule, check.DescribeSecretLocation(n.Location))
 		}
 		for _, f := range secretFindings {
 			fmt.Fprintf(&out, "  [%s] rule %s: %s %s at %s\n", f.Check, f.Rule, f.SecretType, f.Placeholder, check.DescribeSecretLocation(f.Location))
@@ -195,6 +206,7 @@ func runReceipt(args []string) int {
 	}
 	payload, err := receipt.Build(receipt.BuildInput{
 		SecretFindings:  len(a.secrets.Findings),
+		SecretNotes:     len(a.secrets.Notes),
 		Report:          rep,
 		Events:          evs,
 		TranscriptBytes: rawTranscript,
@@ -322,6 +334,7 @@ func runCard(args []string) int {
 		}
 		payload, err := receipt.Build(receipt.BuildInput{
 			SecretFindings:  len(a.secrets.Findings),
+			SecretNotes:     len(a.secrets.Notes),
 			Report:          rep,
 			Events:          evs,
 			TranscriptBytes: rawTranscript,
@@ -344,7 +357,7 @@ func runCard(args []string) int {
 		}
 	}
 
-	md := a.scrub(card.RenderWithSecrets(rep, a.secrets.Findings, envBytes))
+	md := a.scrub(card.RenderWithSecrets(rep, a.secrets.Findings, envBytes, a.secrets.Notes...))
 	if !*post {
 		fmt.Print(md)
 		return 0

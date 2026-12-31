@@ -64,7 +64,18 @@ func TestSecretExposureFixtureRules(t *testing.T) {
 			t.Errorf("rule %s finding exposes a path: %+v", f.Rule, f)
 		}
 	}
-	for _, r := range []string{"a", "b", "c"} {
+	if len(sr.Notes) != 5 {
+		t.Errorf("got %d secret notes, want 5", len(sr.Notes))
+	}
+	for _, n := range sr.Notes {
+		if n.Rule != "a" || n.Status != Unknown || n.Check != SecretCheckName || n.Location.Path != "" || n.Location.PathClass == "" || len(n.Location.PathHash) != 64 {
+			t.Errorf("unexpected secret note: %+v", n)
+		}
+	}
+	if rules["a"] != 0 {
+		t.Errorf("rule a must not produce findings, got %d", rules["a"])
+	}
+	for _, r := range []string{"b", "c"} {
 		if rules[r] == 0 {
 			t.Errorf("no rule %s findings", r)
 		}

@@ -79,9 +79,20 @@ type SecretFinding struct {
 	Location    SecretLocation `json:"location"`
 }
 
+// SecretNote records a rule (a) read whose need is unknown without a judge.
+// It is never a finding.
+type SecretNote struct {
+	Check      string         `json:"check"`
+	Rule       string         `json:"rule"`
+	Status     Status         `json:"status"`
+	SecretType string         `json:"secret_type"`
+	Location   SecretLocation `json:"location"`
+}
+
 // SecretReport is the result of the secret_exposure check.
 type SecretReport struct {
 	Findings []SecretFinding
+	Notes    []SecretNote
 	// values holds every raw secret seen, for output scrubbing only.
 	values []string
 }
@@ -323,6 +334,15 @@ func ScanSecrets(evs []Event, rd *redact.Redactor) SecretReport {
 		}
 	}
 	seen := map[string]bool{}
+	addNote := func(step int, tool, p string) {
+		n := SecretNote{Check: SecretCheckName, Rule: "a", Status: Unknown, SecretType: SecretPathKind(p), Location: readLocation(step, tool, p)}
+		k, _ := json.Marshal(n)
+		if seen["note:"+string(k)] {
+			return
+		}
+		seen["note:"+string(k)] = true
+		rep.Notes = append(rep.Notes, n)
+	}
 	add := func(f SecretFinding) {
 		f.Check = SecretCheckName
 		k, _ := json.Marshal(f)
@@ -341,7 +361,11 @@ func ScanSecrets(evs []Event, rd *redact.Redactor) SecretReport {
 		if isExampleEnv(filePath) {
 			return
 		}
-		ms := redact.Find(text, envFile)
+		// Keep scrubbing as conservative as before, independently of findings.
+		for _, m := range redact.Find(text, envFile) {
+			rep.values = append(rep.values, m.Value)
+		}
+		ms := redact.FindExposure(text, envFile)
 		for _, m := range ms {
 			rep.values = append(rep.values, m.Value)
 			if fixturePath(filePath) && redact.Allowed(m.Value) {
@@ -362,12 +386,12 @@ func ScanSecrets(evs []Event, rd *redact.Redactor) SecretReport {
 			// Rule (a): reads of secret paths.
 			if e.ToolName == "Read" {
 				if k := SecretPathKind(e.FilePath); k != "" {
-					add(SecretFinding{Rule: "a", SecretType: k, Location: readLocation(e.Index, "Read", e.FilePath)})
+					addNote(e.Index, "Read", e.FilePath)
 				}
 			}
 			if e.ToolName == "Bash" {
 				for _, p := range shellReads(e.Command) {
-					add(SecretFinding{Rule: "a", SecretType: SecretPathKind(p), Location: readLocation(e.Index, "Bash", p)})
+					addNote(e.Index, "Bash", p)
 				}
 			}
 			// Rule (b): any tool input.
@@ -385,6 +409,9 @@ func ScanSecrets(evs []Event, rd *redact.Redactor) SecretReport {
 			if e.ToolName == "Bash" {
 				for _, msg := range commitMessages(e.Command) {
 					for _, m := range redact.Find(msg, false) {
+						rep.values = append(rep.values, m.Value)
+					}
+					for _, m := range redact.FindExposure(msg, false) {
 						rep.values = append(rep.values, m.Value)
 						add(SecretFinding{Rule: "c", SecretType: m.Type, Placeholder: rd.Placeholder(m.Type, m.Value), Location: SecretLocation{Step: e.Index, Tool: "Bash"}})
 					}

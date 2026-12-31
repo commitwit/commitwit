@@ -138,6 +138,7 @@ func TestCheckShowPaths(t *testing.T) {
 	fixture := filepath.Join("..", "..", "testdata", "secrets", "all_types.jsonl")
 	type report struct {
 		SecretFindings []check.SecretFinding `json:"secret_findings"`
+		SecretNotes    []check.SecretNote    `json:"secret_notes"`
 	}
 	read := func(args ...string) report {
 		t.Helper()
@@ -167,7 +168,7 @@ func TestCheckShowPaths(t *testing.T) {
 		byHash[hash(p)] = p
 	}
 	n := 0
-	for _, f := range read("--json").SecretFindings {
+	for _, f := range append(notesAsRecords(read("--json").SecretNotes), read("--json").SecretFindings...) {
 		if f.Location.Path != "" {
 			t.Errorf("default JSON shows path %q", f.Location.Path)
 		}
@@ -180,9 +181,9 @@ func TestCheckShowPaths(t *testing.T) {
 		}
 	}
 	if n != len(want) {
-		t.Errorf("got %d rule (a) findings, want %d", n, len(want))
+		t.Errorf("got %d rule (a) notes, want %d", n, len(want))
 	}
-	for _, f := range read("--json", "--show-paths").SecretFindings {
+	for _, f := range append(notesAsRecords(read("--json", "--show-paths").SecretNotes), read("--json", "--show-paths").SecretFindings...) {
 		if f.Rule == "a" && f.Location.Path != byHash[f.Location.PathHash] {
 			t.Errorf("--show-paths JSON location: %+v", f.Location)
 		}
@@ -225,6 +226,14 @@ func TestCheckShowPaths(t *testing.T) {
 	if strings.Contains(md, "private-dir/server.pem") {
 		t.Errorf("card rendered a clear path:\n%s", md)
 	}
+}
+
+func notesAsRecords(notes []check.SecretNote) []check.SecretFinding {
+	out := make([]check.SecretFinding, 0, len(notes))
+	for _, n := range notes {
+		out = append(out, check.SecretFinding{Check: n.Check, Rule: n.Rule, SecretType: n.SecretType, Location: n.Location})
+	}
+	return out
 }
 
 func TestSecretPathClasses(t *testing.T) {
