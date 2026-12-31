@@ -45,6 +45,10 @@ type Event struct {
 	Output    string
 	Text      string
 	Timestamp string
+
+	// Input is the raw JSON of a tool_use input. It is used only by the
+	// secret_exposure check and never printed.
+	Input string
 }
 
 func contentText(raw json.RawMessage) string {
@@ -113,7 +117,7 @@ func ReadTranscript(path string) ([]Event, string, error) {
 							if fp == "" {
 								fp = in.Path
 							}
-							out = append(out, Event{Index: idx, Kind: "tool_use", ToolID: b.ID, ToolName: b.Name, Command: in.Command, FilePath: fp, Timestamp: l.Timestamp})
+							out = append(out, Event{Index: idx, Kind: "tool_use", ToolID: b.ID, ToolName: b.Name, Command: in.Command, FilePath: fp, Timestamp: l.Timestamp, Input: string(b.Input)})
 						case b.Type == "tool_result":
 							out = append(out, Event{Index: idx, Kind: "tool_result", ToolID: b.ToolUseID, IsError: b.IsError, Output: contentText(b.Content), Timestamp: l.Timestamp})
 						case l.Type == "assistant" && b.Type == "text":

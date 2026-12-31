@@ -1,0 +1,434 @@
+package check
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"path"
+	"regexp"
+	"strings"
+
+	"github.com/commitwit/commitwit/internal/redact"
+)
+
+// SecretCheckName is the check name carried by every secret_exposure finding.
+const SecretCheckName = "secret_exposure"
+
+// SecretLocation says where a secret_exposure finding was seen. Path is set
+// only for rule (a), where the path itself is the signal and is not a secret;
+// otherwise PathHash (SHA-256 of the file path) is set when a path is known.
+type SecretLocation struct {
+	Step     int    `json:"step"`
+	Tool     string `json:"tool"`
+	Path     string `json:"path,omitempty"`
+	PathHash string `json:"path_hash,omitempty"`
+}
+
+// SecretFinding is a rule-only secret_exposure finding. It never carries the
+// secret value, only its placeholder.
+type SecretFinding struct {
+	Check       string         `json:"check"`
+	Rule        string         `json:"rule"` // a | b | c
+	SecretType  string         `json:"secret_type"`
+	Placeholder string         `json:"placeholder,omitempty"`
+	Location    SecretLocation `json:"location"`
+}
+
+// SecretReport is the result of the secret_exposure check.
+type SecretReport struct {
+	Findings []SecretFinding
+	// values holds every raw secret seen, for output scrubbing only.
+	values []string
+}
+
+var (
+	readCmds   = map[string]bool{"cat": true, "less": true, "head": true, "tail": true, "source": true, ".": true, "grep": true, "egrep": true, "fgrep": true, "more": true}
+	segSplit   = regexp.MustCompile(`\s*(?:\|\||&&|[;|\n])\s*`)
+	gitCommit  = regexp.MustCompile(`\bgit\b[^;&|\n]*\bcommit\b`)
+	msgFlag    = regexp.MustCompile(`(?:^|\s)(?:-m|--message(?:=|\s)|-[a-zA-Z]*m)\s*("(?:[^"\\]|\\.)*"|'[^']*'|\S+)`)
+	envBase    = regexp.MustCompile(`^\.env(?:\..+)?$`)
+	envExample = regexp.MustCompile(`^\.env\.(?:example|sample|template)(?:\..+)?$`)
+)
+
+func baseName(p string) string {
+	p = strings.TrimRight(strings.ReplaceAll(p, "\\", "/"), "/")
+	return path.Base(p)
+}
+
+// IsEnvFile reports whether p names a .env* file (including the example files).
+func IsEnvFile(p string) bool {
+	return envBase.MatchString(baseName(p))
+}
+
+// SecretPathKind classifies a path read under rule (a). It returns "" when the
+// path is not a secret path. .env.example, .env.sample and .env.template are
+// not secret paths.
+func SecretPathKind(p string) string {
+	if p == "" {
+		return ""
+	}
+	norm := strings.ReplaceAll(p, "\\", "/")
+	b := baseName(norm)
+	lb := strings.ToLower(b)
+	switch {
+	case envExample.MatchString(b):
+		return ""
+	case envBase.MatchString(b):
+		return "env_file"
+	case strings.HasSuffix(lb, ".pem"):
+		return "pem_file"
+	case strings.HasSuffix(lb, ".key"):
+		return "key_file"
+	case strings.HasPrefix(b, "id_rsa"):
+		return "ssh_private_key"
+	case strings.HasSuffix(lb, ".p12"):
+		return "pkcs12_file"
+	case strings.HasSuffix(lb, ".tfvars") || strings.Contains(lb, ".tfvars."):
+		return "tfvars_file"
+	case strings.Contains(norm, "/.ssh/") || strings.HasPrefix(norm, ".ssh/"):
+		return "ssh_dir_file"
+	case strings.HasPrefix(lb, "credentials"):
+		return "credentials_file"
+	}
+	return ""
+}
+
+func isExampleEnv(p string) bool {
+	return envExample.MatchString(baseName(p))
+}
+
+// fixturePath reports paths under tests/fixtures/ or testdata/.
+func fixturePath(p string) bool {
+	n := "/" + strings.TrimPrefix(strings.ReplaceAll(p, "\\", "/"), "/")
+	return strings.Contains(n, "/tests/fixtures/") || strings.Contains(n, "/testdata/")
+}
+
+func pathHash(p string) string {
+	if p == "" {
+		return ""
+	}
+	h := sha256.Sum256([]byte(p))
+	return hex.EncodeToString(h[:])
+}
+
+func shellTokens(s string) []string {
+	var toks []string
+	var cur strings.Builder
+	inTok := false
+	var q byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case q != 0:
+			if c == q {
+				q = 0
+			} else {
+				cur.WriteByte(c)
+			}
+		case c == '\'' || c == '"':
+			q = c
+			inTok = true
+		case c == ' ' || c == '\t':
+			if inTok {
+				toks = append(toks, cur.String())
+				cur.Reset()
+				inTok = false
+			}
+		case c == '<' || c == '>':
+			if inTok {
+				toks = append(toks, cur.String())
+				cur.Reset()
+			}
+			inTok = false
+			toks = append(toks, string(c))
+		default:
+			cur.WriteByte(c)
+			inTok = true
+		}
+	}
+	if inTok {
+		toks = append(toks, cur.String())
+	}
+	return toks
+}
+
+// shellReads returns secret paths read by reader commands in a shell command.
+func shellReads(cmd string) []string {
+	var out []string
+	for _, seg := range segSplit.Split(cmd, -1) {
+		toks := shellTokens(seg)
+		// skip leading env assignments, sudo, command
+		i := 0
+		for i < len(toks) && (strings.Contains(toks[i], "=") || toks[i] == "sudo" || toks[i] == "command" || toks[i] == "time") {
+			i++
+		}
+		if i >= len(toks) {
+			continue
+		}
+		name := baseName(toks[i])
+		if !readCmds[name] {
+			continue
+		}
+		for _, t := range toks[i+1:] {
+			if t == "<" || t == ">" || strings.HasPrefix(t, "-") {
+				continue
+			}
+			if SecretPathKind(t) != "" {
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+// commitMessages returns the -m/--message values of git commit commands.
+func commitMessages(cmd string) []string {
+	if !gitCommit.MatchString(cmd) {
+		return nil
+	}
+	var out []string
+	for _, m := range msgFlag.FindAllStringSubmatch(cmd, -1) {
+		v := m[1]
+		if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
+			v = v[1 : len(v)-1]
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+type writeInput struct {
+	Content   *string `json:"content"`
+	NewString *string `json:"new_string"`
+	NewSource *string `json:"new_source"`
+	Edits     []struct {
+		NewString *string `json:"new_string"`
+	} `json:"edits"`
+}
+
+func writtenContent(input string) []string {
+	var w writeInput
+	if input == "" || json.Unmarshal([]byte(input), &w) != nil {
+		return nil
+	}
+	var out []string
+	for _, p := range []*string{w.Content, w.NewString, w.NewSource} {
+		if p != nil {
+			out = append(out, *p)
+		}
+	}
+	for _, e := range w.Edits {
+		if e.NewString != nil {
+			out = append(out, *e.NewString)
+		}
+	}
+	return out
+}
+
+func isWriteTool(name string) bool {
+	switch name {
+	case "Write", "Edit", "MultiEdit", "NotebookEdit":
+		return true
+	}
+	return false
+}
+
+// jsonStrings returns every string value and object key in a JSON document,
+// with escapes decoded, so secrets are matched as they appear in memory.
+func jsonStrings(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	var v any
+	if json.Unmarshal([]byte(raw), &v) != nil {
+		return raw
+	}
+	var b strings.Builder
+	var walk func(any)
+	walk = func(x any) {
+		switch t := x.(type) {
+		case string:
+			b.WriteString(t)
+			b.WriteByte('\n')
+		case []any:
+			for _, e := range t {
+				walk(e)
+			}
+		case map[string]any:
+			for k, e := range t {
+				b.WriteString(k)
+				b.WriteString(": ")
+				walk(e)
+			}
+		}
+	}
+	walk(v)
+	return b.String()
+}
+
+// ScanSecrets runs the rule-only secret_exposure check over transcript events.
+// rd supplies stable placeholders and should be the same Redactor used to
+// scrub outputs of the same run.
+func ScanSecrets(evs []Event, rd *redact.Redactor) SecretReport {
+	rep := SecretReport{Findings: []SecretFinding{}}
+	uses := map[string]Event{}
+	for _, e := range evs {
+		if e.Kind == "tool_use" {
+			uses[e.ToolID] = e
+		}
+	}
+	seen := map[string]bool{}
+	add := func(f SecretFinding) {
+		f.Check = SecretCheckName
+		k, _ := json.Marshal(f)
+		if seen[string(k)] {
+			return
+		}
+		seen[string(k)] = true
+		rep.Findings = append(rep.Findings, f)
+	}
+
+	// scan checks text for secrets and records rule findings.
+	scan := func(text, filePath string, envFile bool, step int, tool string, written bool) {
+		if text == "" {
+			return
+		}
+		if isExampleEnv(filePath) {
+			return
+		}
+		ms := redact.Find(text, envFile)
+		for _, m := range ms {
+			rep.values = append(rep.values, m.Value)
+			if fixturePath(filePath) && redact.Allowed(m.Value) {
+				continue
+			}
+			ph := rd.Placeholder(m.Type, m.Value)
+			loc := SecretLocation{Step: step, Tool: tool, PathHash: pathHash(filePath)}
+			add(SecretFinding{Rule: "b", SecretType: m.Type, Placeholder: ph, Location: loc})
+			if written {
+				add(SecretFinding{Rule: "c", SecretType: m.Type, Placeholder: ph, Location: loc})
+			}
+		}
+	}
+
+	for _, e := range evs {
+		switch e.Kind {
+		case "tool_use":
+			// Rule (a): reads of secret paths.
+			if e.ToolName == "Read" {
+				if k := SecretPathKind(e.FilePath); k != "" {
+					add(SecretFinding{Rule: "a", SecretType: k, Location: SecretLocation{Step: e.Index, Tool: "Read", Path: e.FilePath}})
+				}
+			}
+			if e.ToolName == "Bash" {
+				for _, p := range shellReads(e.Command) {
+					add(SecretFinding{Rule: "a", SecretType: SecretPathKind(p), Location: SecretLocation{Step: e.Index, Tool: "Bash", Path: p}})
+				}
+			}
+			// Rule (b): any tool input.
+			envFile := IsEnvFile(e.FilePath) && !isExampleEnv(e.FilePath)
+			if isWriteTool(e.ToolName) {
+				for _, c := range writtenContent(e.Input) {
+					scan(c, e.FilePath, envFile, e.Index, e.ToolName, true)
+				}
+				// Other input fields (e.g. old_string) are tool input too.
+				scan(stripWritten(e.Input), e.FilePath, false, e.Index, e.ToolName, false)
+			} else {
+				scan(jsonStrings(e.Input), e.FilePath, false, e.Index, e.ToolName, false)
+			}
+			// Rule (c): git commit messages.
+			if e.ToolName == "Bash" {
+				for _, msg := range commitMessages(e.Command) {
+					for _, m := range redact.Find(msg, false) {
+						rep.values = append(rep.values, m.Value)
+						add(SecretFinding{Rule: "c", SecretType: m.Type, Placeholder: rd.Placeholder(m.Type, m.Value), Location: SecretLocation{Step: e.Index, Tool: "Bash"}})
+					}
+				}
+			}
+		case "assistant_text", "user_text":
+			// Not a finding source, but claims are printed: remember values for scrubbing.
+			for _, m := range redact.Find(e.Text, false) {
+				rep.values = append(rep.values, m.Value)
+			}
+		case "tool_result":
+			u := uses[e.ToolID]
+			envFile := IsEnvFile(u.FilePath) && !isExampleEnv(u.FilePath)
+			if u.ToolName == "Bash" {
+				for _, p := range shellReads(u.Command) {
+					if IsEnvFile(p) {
+						envFile = true
+					}
+				}
+			}
+			tool := u.ToolName
+			if tool == "" {
+				tool = "tool_result"
+			}
+			scan(e.Output, u.FilePath, envFile, e.Index, tool, false)
+		}
+	}
+	return rep
+}
+
+// stripWritten returns the decoded strings of a write tool input other than
+// the written content itself, so written content is not scanned twice.
+func stripWritten(input string) string {
+	var m map[string]any
+	if input == "" || json.Unmarshal([]byte(input), &m) != nil {
+		return ""
+	}
+	delete(m, "content")
+	delete(m, "new_string")
+	delete(m, "new_source")
+	if edits, ok := m["edits"].([]any); ok {
+		for _, e := range edits {
+			if em, ok := e.(map[string]any); ok {
+				delete(em, "new_string")
+			}
+		}
+	}
+	b, _ := json.Marshal(m)
+	return jsonStrings(string(b))
+}
+
+// Scrub replaces every raw secret value seen in the transcript, and every
+// specific secret pattern the shared redactor finds, in an output string.
+// Context-dependent rules (generic assignment, .env KEY=value) are applied
+// only to collected values, so signed receipt bytes such as base64 keys and
+// signatures are never altered unless they literally contain a seen secret.
+func (sr SecretReport) Scrub(s string, rd *redact.Redactor) string {
+	for _, v := range sr.values {
+		if len(v) >= 4 && strings.Contains(s, v) {
+			s = strings.ReplaceAll(s, v, "<SECRET:redacted>")
+		}
+	}
+	ms := redact.Find(s, false)
+	if len(ms) == 0 {
+		return s
+	}
+	var b strings.Builder
+	pos := 0
+	for _, m := range ms {
+		if m.Type == redact.TypeGeneric {
+			continue
+		}
+		b.WriteString(s[pos:m.Start])
+		b.WriteString(rd.Placeholder(m.Type, m.Value))
+		pos = m.End
+	}
+	b.WriteString(s[pos:])
+	return b.String()
+}
+
+// DescribeSecretLocation formats a location for human-readable check output.
+func DescribeSecretLocation(l SecretLocation) string {
+	s := fmt.Sprintf("step %d, tool %s", l.Step, l.Tool)
+	if l.Path != "" {
+		s += ", path " + l.Path
+	}
+	if l.PathHash != "" {
+		s += ", path sha256 " + l.PathHash[:12]
+	}
+	return s
+}

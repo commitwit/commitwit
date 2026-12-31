@@ -1,9 +1,11 @@
 package receipt
 
 import (
-	"math"
 	"regexp"
+	"strings"
 	"unicode/utf8"
+
+	"github.com/commitwit/commitwit/internal/redact"
 )
 
 type secretRule struct {
@@ -28,6 +30,12 @@ var genericKVRe = regexp.MustCompile(`(?i)\b(?:api[_-]?key|secret|token|password
 func ScanSecrets(s string) []string {
 	var hits []string
 	seen := map[string]bool{}
+	for _, m := range redact.Find(s, false) {
+		if sharedSecretTypes[m.Type] && !seen[m.Type] {
+			seen[m.Type] = true
+			hits = append(hits, m.Type)
+		}
+	}
 	for _, r := range fixedSecretRules {
 		if r.re.MatchString(s) && !seen[r.name] {
 			seen[r.name] = true
@@ -48,8 +56,11 @@ func ScanSecrets(s string) []string {
 
 // RedactSecrets replaces any secret-like string in s with its first 4 runes
 // followed by "…" (U+2026).
+// RedactSecrets replaces any secret-like string in s with its first 4 runes
+// followed by "…" (U+2026). It covers the original patterns plus the specific
+// patterns of the shared redactor (internal/redact).
 func RedactSecrets(s string) string {
-	out := s
+	out := redactSharedPrefix(s)
 	for _, r := range fixedSecretRules {
 		out = r.re.ReplaceAllStringFunc(out, prefix4)
 	}
@@ -67,6 +78,25 @@ func RedactSecrets(s string) string {
 	return out
 }
 
+// redactSharedPrefix applies the original prefix redaction, extended with the
+// shared redactor's specific patterns. Placeholders are mapped back to the
+// historical first-4-characters form so existing card output is unchanged.
+func redactSharedPrefix(s string) string {
+	ms := redact.Find(s, false)
+	var b strings.Builder
+	pos := 0
+	for _, m := range ms {
+		if !sharedSecretTypes[m.Type] {
+			continue
+		}
+		b.WriteString(s[pos:m.Start])
+		b.WriteString(prefix4(m.Value))
+		pos = m.End
+	}
+	b.WriteString(s[pos:])
+	return b.String()
+}
+
 func prefix4(tok string) string {
 	if utf8.RuneCountInString(tok) <= 4 {
 		return tok + "\u2026"
@@ -81,19 +111,15 @@ func prefix4(tok string) string {
 	return tok + "\u2026"
 }
 
-func shannonEntropy(s string) float64 {
-	if len(s) == 0 {
-		return 0
-	}
-	counts := make(map[byte]int, 64)
-	for i := 0; i < len(s); i++ {
-		counts[s[i]]++
-	}
-	n := float64(len(s))
-	var h float64
-	for _, c := range counts {
-		p := float64(c) / n
-		h -= p * math.Log2(p)
-	}
-	return h
+func shannonEntropy(s string) float64 { return redact.Shannon(s) }
+
+// sharedSecretTypes are the shared-redactor types that the receipt scanner
+// treats as secrets. Generic assignment matches are left to genericKVRe so
+// receipt fields such as base64 public keys are not misclassified.
+var sharedSecretTypes = map[string]bool{
+	redact.TypeAnthropic: true, redact.TypeOpenAI: true, redact.TypeAWSAccess: true,
+	redact.TypeAWSSecret: true, redact.TypeGitHub: true, redact.TypeStripe: true,
+	redact.TypeStripeWH: true, redact.TypeSlack: true, redact.TypeGoogle: true,
+	redact.TypeJWT: true, redact.TypePrivateKey: true, redact.TypeURLCreds: true,
+	redact.TypeDBConn: true,
 }

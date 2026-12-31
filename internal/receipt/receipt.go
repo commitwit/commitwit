@@ -109,12 +109,15 @@ func normalizeStatus(s check.Status) string {
 
 // BuildInput provides the inputs needed to construct an allowlist-only Payload.
 type BuildInput struct {
-	Report           check.Report
-	Events           []check.Event
-	TranscriptBytes  []byte
-	CommitSHA        string
-	ToolVersion      string
-	Now              time.Time
+	Report          check.Report
+	Events          []check.Event
+	TranscriptBytes []byte
+	CommitSHA       string
+	ToolVersion     string
+	Now             time.Time
+	// SecretFindings is the number of secret_exposure findings. It is counted
+	// in counts.findings and, when non-zero, in counts.findings_by_check.
+	SecretFindings int
 }
 
 // Build constructs an allowlist-only Payload from a check report and transcript.
@@ -137,6 +140,9 @@ func Build(in BuildInput) (Payload, error) {
 		if allowedChecks[f.Check] {
 			byCheck[f.Check]++
 		}
+	}
+	if in.SecretFindings > 0 {
+		byCheck["secret_exposure"] = in.SecretFindings
 	}
 
 	runs := make([]RunRecord, 0, len(in.Report.Runs))
@@ -189,7 +195,7 @@ func Build(in BuildInput) (Payload, error) {
 			Claims:          len(in.Report.Claims),
 			Edits:           in.Report.Edits,
 			NonCodeEdits:    in.Report.NonCodeEdits,
-			Findings:        len(in.Report.Findings),
+			Findings:        len(in.Report.Findings) + in.SecretFindings,
 			Notes:           len(in.Report.Notes),
 			FindingsByCheck: byCheck,
 		},

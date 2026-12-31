@@ -23,24 +23,32 @@ const (
 // Render formats a Markdown PR risk card with headline counts, findings with
 // status provenance labels, unknown-status notes, and an embedded receipt.
 func Render(rep check.Report, receiptJSON []byte) string {
+	return RenderWithSecrets(rep, nil, receiptJSON)
+}
+
+// RenderWithSecrets renders the card and, when secret_exposure findings are
+// present, adds a section listing each finding's rule, secret type,
+// placeholder and location. Secret values are never included.
+func RenderWithSecrets(rep check.Report, secrets []check.SecretFinding, receiptJSON []byte) string {
 	runsByID := make(map[string]check.Run, len(rep.Runs))
 	for _, r := range rep.Runs {
 		runsByID[r.ToolUseID] = r
 	}
 
 	var b strings.Builder
-	if len(rep.Findings) == 0 {
+	total := len(rep.Findings) + len(secrets)
+	if total == 0 {
 		b.WriteString("### CommitWit — no findings\n\n")
-	} else if len(rep.Findings) == 1 {
+	} else if total == 1 {
 		b.WriteString("### CommitWit — 1 finding\n\n")
 	} else {
-		fmt.Fprintf(&b, "### CommitWit — %d findings\n\n", len(rep.Findings))
+		fmt.Fprintf(&b, "### CommitWit — %d findings\n\n", total)
 	}
 
 	fmt.Fprintf(
 		&b,
 		"Test runs: **%d** · Code edits: **%d** · Test-pass claims: **%d** · Findings: **%d** · Unknown-status notes: **%d**\n",
-		len(rep.Runs), rep.Edits, len(rep.Claims), len(rep.Findings), len(rep.Notes),
+		len(rep.Runs), rep.Edits, len(rep.Claims), total, len(rep.Notes),
 	)
 
 	if len(rep.Findings) > 0 {
@@ -53,6 +61,28 @@ func Render(rep check.Report, receiptJSON []byte) string {
 			}
 			detail = receipt.RedactSecrets(detail)
 			fmt.Fprintf(&b, "- **%s** (_%s_): %s\n", f.Check, prov, detail)
+		}
+	}
+
+	if len(secrets) > 0 {
+		b.WriteString("\n#### Secret exposure\n\n")
+		b.WriteString("| Rule | Secret type | Placeholder | Step | Tool | Location |\n")
+		b.WriteString("|---|---|---|---|---|---|\n")
+		for _, f := range secrets {
+			loc := ""
+			if f.Location.Path != "" {
+				loc = "`" + receipt.RedactSecrets(strings.ReplaceAll(f.Location.Path, "`", "'")) + "`"
+			}
+			if f.Location.PathHash != "" {
+				loc = "path sha256 `" + f.Location.PathHash[:12] + "`"
+			}
+			ph := f.Placeholder
+			if ph == "" {
+				ph = "—"
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %d | %s | %s |\n",
+				receipt.RedactSecrets(f.Rule), receipt.RedactSecrets(f.SecretType), receipt.RedactSecrets(ph),
+				f.Location.Step, receipt.RedactSecrets(f.Location.Tool), loc)
 		}
 	}
 

@@ -18,6 +18,23 @@ Or install directly into `GOBIN`:
 go install github.com/commitwit/commitwit/cmd/commitwit@latest
 ```
 
+## Checks
+
+`commitwit check` runs these checks over a Claude Code transcript:
+
+- `claim_no_run`: the assistant claimed tests pass, but no test run is recorded before the claim.
+- `claim_contradicted`: the assistant claimed tests pass, but the last test run failed.
+- `stale_pass`: files were edited after the last passing test run and before the claim.
+- `claim_unknown` (note only): the last test run's status could not be read.
+- `secret_exposure`: a rule-only check (no LLM judge) with three rules:
+  - (a) a `Read` of, or a shell read (`cat`, `less`, `head`, `tail`, `source`, `grep`, and similar) of, a secret path: `.env*` (except `.env.example`, `.env.sample`, `.env.template`), `*.pem`, `*.key`, `id_rsa*`, `*.p12`, `credentials*`, `~/.aws/credentials`, `~/.ssh/*`, `*.tfvars`. Rule (a) reports the read itself, so it can flag reads that were needed.
+  - (b) a secret found by the redactor in any tool input, tool output, or written content (`Write` content, `Edit` new_string).
+  - (c) secret-shaped content written to a file (`Write`/`Edit`) or put in a `git commit -m` message. A written secret is reported under both (b) and (c).
+
+  Exceptions: `.env.example` and `.env.sample` content, and allowlisted fake values such as `sk-ant-test-...`, `AKIAIOSFODNN7EXAMPLE`, and URLs on `example.com`.
+
+  Each `secret_exposure` finding carries only the check name, the rule, the secret type, a placeholder `<SECRET:type#n>` (n is stable per value within a run), and a location (step index, tool, and the path for rule (a) or a SHA-256 hash of the file path otherwise). The secret value is never printed. Secret findings appear as `secret_findings` in `check --json`, in a "Secret exposure" section of the card, and in the receipt as `counts.findings_by_check.secret_exposure`. `check` exits `1` when any finding, including a secret finding, is present.
+
 ## Commands
 
 ### 1. `commitwit check`
@@ -85,7 +102,7 @@ When you run `commitwit card --post --pr <n>`, CommitWit invokes your local `gh`
 - Raw session transcripts, prompts, or assistant messages
 - Shell commands or command output
 - Source code or file contents
-- Clear-text file paths
+- Clear-text file paths, except the path of a rule (a) `secret_exposure` finding, which the card shows because the path itself is the signal
 - Your Ed25519 private key (`~/.commitwit/key`)
 
 As a second line of defence, `commitwit receipt` scans the serialised receipt for common secret patterns (AWS keys, GitHub tokens, Slack tokens, private key headers, and high-entropy `key=` values) and refuses to emit if any match. Any secret-like string that would appear in card text is redacted to its first 4 characters followed by `…`.

@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
 	"flag"
@@ -13,6 +14,7 @@ import (
 	"github.com/commitwit/commitwit/internal/card"
 	"github.com/commitwit/commitwit/internal/check"
 	"github.com/commitwit/commitwit/internal/receipt"
+	"github.com/commitwit/commitwit/internal/redact"
 )
 
 const version = "0.0.1-dev"
@@ -53,24 +55,56 @@ func run(args []string) int {
 	}
 }
 
+// analysis is one analysed transcript: the test-claim report plus the
+// rule-only secret_exposure findings, sharing one placeholder numbering.
+type analysis struct {
+	rep     check.Report
+	evs     []check.Event
+	raw     []byte
+	secrets check.SecretReport
+	rd      *redact.Redactor
+}
+
+func (a analysis) flagged() int { return len(a.rep.Findings) + len(a.secrets.Findings) }
+
+// scrub removes every secret value from output bytes.
+func (a analysis) scrub(s string) string { return a.secrets.Scrub(s, a.rd) }
+
 func analyzeTranscript(tp, ep string) (check.Report, []check.Event, []byte, error) {
+	a, err := analyze(tp, ep)
+	return a.rep, a.evs, a.raw, err
+}
+
+func analyze(tp, ep string) (analysis, error) {
 	raw, err := os.ReadFile(tp)
 	if err != nil {
-		return check.Report{}, nil, nil, err
+		return analysis{}, err
 	}
 	evs, session, err := check.ReadTranscript(tp)
 	if err != nil {
-		return check.Report{}, nil, nil, err
+		return analysis{}, err
 	}
 	var hook map[string]check.HookEvent
 	if ep != "" {
 		hook, err = check.ReadHookEvents(ep)
 		if err != nil {
-			return check.Report{}, nil, nil, err
+			return analysis{}, err
 		}
 	}
 	rep := check.Analyze(evs, session, hook)
-	return rep, evs, raw, nil
+	rd := redact.New()
+	return analysis{rep: rep, evs: evs, raw: raw, secrets: check.ScanSecrets(evs, rd), rd: rd}, nil
+}
+
+// checkJSON is the check --json shape: the unchanged test-claim report plus
+// secret_findings, present only when the secret_exposure check found something.
+type checkJSON struct {
+	check.Report
+	SecretFindings []check.SecretFinding `json:"secret_findings,omitempty"`
+}
+
+func printScrubbed(a analysis, s string) {
+	fmt.Print(a.scrub(s))
 }
 
 func resolveSHA(flagSHA string) (string, error) {
@@ -92,28 +126,35 @@ func runCheck(args []string) int {
 		usage()
 		return 2
 	}
-	rep, _, _, err := analyzeTranscript(*tp, *ep)
+	a, err := analyze(*tp, *ep)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "commitwit:", err)
 		return 2
 	}
+	rep := a.rep
+	var out bytes.Buffer
 	if *js {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(&out)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(rep)
+		enc.SetEscapeHTML(false) // keep <SECRET:type#n> placeholders literal
+		_ = enc.Encode(checkJSON{Report: rep, SecretFindings: a.secrets.Findings})
 	} else {
-		fmt.Printf("test runs: %d, file edits: %d, claims that tests pass: %d, findings: %d, unknown: %d\n", len(rep.Runs), rep.Edits, len(rep.Claims), len(rep.Findings), len(rep.Notes))
+		fmt.Fprintf(&out, "test runs: %d, file edits: %d, claims that tests pass: %d, findings: %d, unknown: %d\n", len(rep.Runs), rep.Edits, len(rep.Claims), len(rep.Findings), len(rep.Notes))
 		for _, r := range rep.Runs {
-			fmt.Printf("  run %s: %s (%s)%s\n", r.ToolUseID, r.Status, r.Provenance, reason(r.Reason))
+			fmt.Fprintf(&out, "  run %s: %s (%s)%s\n", r.ToolUseID, r.Status, r.Provenance, reason(r.Reason))
 		}
 		for _, f := range rep.Findings {
-			fmt.Printf("  [%s] %s\n", f.Check, f.Detail)
+			fmt.Fprintf(&out, "  [%s] %s\n", f.Check, f.Detail)
 		}
 		for _, f := range rep.Notes {
-			fmt.Printf("  [note: %s] %s\n", f.Check, f.Detail)
+			fmt.Fprintf(&out, "  [note: %s] %s\n", f.Check, f.Detail)
+		}
+		for _, f := range a.secrets.Findings {
+			fmt.Fprintf(&out, "  [%s] rule %s: %s %s at %s\n", f.Check, f.Rule, f.SecretType, f.Placeholder, check.DescribeSecretLocation(f.Location))
 		}
 	}
-	if len(rep.Findings) > 0 {
+	printScrubbed(a, out.String())
+	if a.flagged() > 0 {
 		return 1
 	}
 	return 0
@@ -133,17 +174,19 @@ func runReceipt(args []string) int {
 		usage()
 		return 2
 	}
-	rep, evs, rawTranscript, err := analyzeTranscript(*tp, *ep)
+	a, err := analyze(*tp, *ep)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "commitwit:", err)
 		return 2
 	}
+	rep, evs, rawTranscript := a.rep, a.evs, a.raw
 	sha, err := resolveSHA(*shaFlag)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "commitwit:", err)
 		return 2
 	}
 	payload, err := receipt.Build(receipt.BuildInput{
+		SecretFindings:  len(a.secrets.Findings),
 		Report:          rep,
 		Events:          evs,
 		TranscriptBytes: rawTranscript,
@@ -165,13 +208,17 @@ func runReceipt(args []string) int {
 		return 1
 	}
 	if *outPath != "" {
+		if a.scrub(string(envBytes)) != string(envBytes) {
+			fmt.Fprintln(os.Stderr, "commitwit: refusing to emit receipt: it contains a secret value")
+			return 1
+		}
 		if err := os.WriteFile(*outPath, append(envBytes, '\n'), 0o644); err != nil {
 			fmt.Fprintln(os.Stderr, "commitwit:", err)
 			return 2
 		}
 		return 0
 	}
-	fmt.Println(string(envBytes))
+	fmt.Println(a.scrub(string(envBytes)))
 	return 0
 }
 
@@ -245,11 +292,12 @@ func runCard(args []string) int {
 		fmt.Fprintln(os.Stderr, "commitwit: --post requires --pr <n>")
 		return 2
 	}
-	rep, evs, rawTranscript, err := analyzeTranscript(*tp, *ep)
+	a, err := analyze(*tp, *ep)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "commitwit:", err)
 		return 2
 	}
+	rep, evs, rawTranscript := a.rep, a.evs, a.raw
 
 	var envBytes []byte
 	if *receiptFile != "" {
@@ -265,6 +313,7 @@ func runCard(args []string) int {
 			return 2
 		}
 		payload, err := receipt.Build(receipt.BuildInput{
+			SecretFindings:  len(a.secrets.Findings),
 			Report:          rep,
 			Events:          evs,
 			TranscriptBytes: rawTranscript,
@@ -287,7 +336,7 @@ func runCard(args []string) int {
 		}
 	}
 
-	md := card.Render(rep, envBytes)
+	md := a.scrub(card.RenderWithSecrets(rep, a.secrets.Findings, envBytes))
 	if !*post {
 		fmt.Print(md)
 		return 0
