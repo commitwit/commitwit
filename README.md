@@ -33,7 +33,7 @@ go install github.com/commitwit/commitwit/cmd/commitwit@latest
 
   Exceptions: `.env.example` and `.env.sample` content, and allowlisted fake values such as `sk-ant-test-...`, `AKIAIOSFODNN7EXAMPLE`, and URLs on `example.com`.
 
-  Each `secret_exposure` finding carries only the check name, the rule, the secret type, a placeholder `<SECRET:type#n>` (n is stable per value within a run), and a location (step index, tool, and the path for rule (a) or a SHA-256 hash of the file path otherwise). The secret value is never printed. Secret findings appear as `secret_findings` in `check --json`, in a "Secret exposure" section of the card, and in the receipt as `counts.findings_by_check.secret_exposure`. `check` exits `1` when any finding, including a secret finding, is present.
+  Each `secret_exposure` finding carries only the check name, the rule, the secret type, a placeholder `<SECRET:type#n>` (n is stable per value within a run), and a location (step index, tool, and a SHA-256 hash of the file path; rule (a) also gives the matched secret-path pattern, such as `.env*`, `*.pem` or `~/.ssh/*`). The secret value is never printed. Secret findings appear as `secret_findings` in `check --json`, in a "Secret exposure" section of the card, and in the receipt as `counts.findings_by_check.secret_exposure`. `check` exits `1` when any finding, including a secret finding, is present.
 
 ## Commands
 
@@ -42,8 +42,10 @@ go install github.com/commitwit/commitwit/cmd/commitwit@latest
 Analyse a Claude Code session JSONL file (and optional hook collector `events.jsonl`) locally. Exits `0` when there are no findings, `1` when findings are present, and `2` on usage or I/O errors. Unknown test statuses are reported as notes, never as findings.
 
 ```bash
-commitwit check --transcript session.jsonl [--events events.jsonl] [--json]
+commitwit check --transcript session.jsonl [--events events.jsonl] [--json] [--show-paths]
 ```
+
+By default, secret exposure findings show a hash of the file path. `--show-paths` also prints the clear-text path of each rule (a) read in local plain and JSON `check` output. It is not available for `receipt` or `card`.
 
 ### 2. `commitwit receipt` and `commitwit verify`
 
@@ -95,6 +97,7 @@ When you run `commitwit card --post --pr <n>`, CommitWit invokes your local `gh`
 2. **The PR card Markdown text**:
    - Headline counts
    - Finding check names, status provenance labels, and fixed finding descriptions (e.g. `files edited after the last passing run`)
+   - Secret exposure findings: rule, secret type, placeholder, step, tool, secret-path pattern class and the first 12 characters of the SHA-256 file path hash
    - Unknown-status notes
    - Per-run status/provenance table
 
@@ -102,7 +105,7 @@ When you run `commitwit card --post --pr <n>`, CommitWit invokes your local `gh`
 - Raw session transcripts, prompts, or assistant messages
 - Shell commands or command output
 - Source code or file contents
-- Clear-text file paths, except the path of a rule (a) `secret_exposure` finding, which the card shows because the path itself is the signal
+- Clear-text file paths: clear-text file paths never leave your laptop unless `--show-paths` is used locally with `commitwit check`
 - Your Ed25519 private key (`~/.commitwit/key`)
 
 As a second line of defence, `commitwit receipt` scans the serialised receipt for common secret patterns (AWS keys, GitHub tokens, Slack tokens, private key headers, and high-entropy `key=` values) and refuses to emit if any match. Any secret-like string that would appear in card text is redacted to its first 4 characters followed by `…`.

@@ -70,11 +70,15 @@ func RenderWithSecrets(rep check.Report, secrets []check.SecretFinding, receiptJ
 		b.WriteString("|---|---|---|---|---|---|\n")
 		for _, f := range secrets {
 			loc := ""
-			if f.Location.Path != "" {
-				loc = "`" + receipt.RedactSecrets(strings.ReplaceAll(f.Location.Path, "`", "'")) + "`"
+			// Cards are posted publicly: never render a clear-text file path.
+			if f.Location.PathClass != "" {
+				loc = "`" + receipt.RedactSecrets(f.Location.PathClass) + "`"
 			}
 			if f.Location.PathHash != "" {
-				loc = "path sha256 `" + f.Location.PathHash[:12] + "`"
+				if loc != "" {
+					loc += " "
+				}
+				loc += "path sha256 `" + f.Location.PathHash[:12] + "`"
 			}
 			ph := f.Placeholder
 			if ph == "" {

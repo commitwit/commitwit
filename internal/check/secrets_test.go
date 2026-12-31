@@ -57,8 +57,8 @@ func TestSecretExposureFixtureRules(t *testing.T) {
 		}
 		rules[f.Rule]++
 		typesSeen[f.SecretType] = true
-		if f.Rule == "a" && f.Location.Path == "" {
-			t.Errorf("rule a finding without path: %+v", f)
+		if f.Rule == "a" && (f.Location.Path != "" || f.Location.PathClass == "" || len(f.Location.PathHash) != 64) {
+			t.Errorf("rule a finding must carry a path class and hash, not a clear path: %+v", f)
 		}
 		if f.Rule != "a" && f.Location.Path != "" {
 			t.Errorf("rule %s finding exposes a path: %+v", f.Rule, f)

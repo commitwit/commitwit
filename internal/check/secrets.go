@@ -15,14 +15,58 @@ import (
 // SecretCheckName is the check name carried by every secret_exposure finding.
 const SecretCheckName = "secret_exposure"
 
-// SecretLocation says where a secret_exposure finding was seen. Path is set
-// only for rule (a), where the path itself is the signal and is not a secret;
-// otherwise PathHash (SHA-256 of the file path) is set when a path is known.
+// SecretLocation says where a secret_exposure finding was seen. PathHash is the
+// SHA-256 of the file path. PathClass is set for rule (a) to the matched
+// secret-path pattern, such as .env* or *.pem. Path is never populated by
+// ScanSecrets; only the local check command fills it, when --show-paths is set.
 type SecretLocation struct {
-	Step     int    `json:"step"`
-	Tool     string `json:"tool"`
-	Path     string `json:"path,omitempty"`
-	PathHash string `json:"path_hash,omitempty"`
+	Step      int    `json:"step"`
+	Tool      string `json:"tool"`
+	Path      string `json:"path,omitempty"`
+	PathClass string `json:"path_class,omitempty"`
+	PathHash  string `json:"path_hash,omitempty"`
+	clearPath string
+}
+
+// WithClearPath returns a copy of l that includes the clear-text path of a
+// rule (a) read. It is only for local check output requested with --show-paths.
+func (l SecretLocation) WithClearPath() SecretLocation {
+	if l.clearPath != "" {
+		l.Path = l.clearPath
+	}
+	return l
+}
+
+func readLocation(step int, tool, p string) SecretLocation {
+	return SecretLocation{Step: step, Tool: tool, PathClass: SecretPathClass(p), PathHash: pathHash(p), clearPath: p}
+}
+
+// SecretPathClass returns the secret-path pattern matched by p, or "".
+func SecretPathClass(p string) string {
+	kind := SecretPathKind(p)
+	norm := strings.ReplaceAll(p, "\\", "/")
+	switch kind {
+	case "env_file":
+		return ".env*"
+	case "pem_file":
+		return "*.pem"
+	case "key_file":
+		return "*.key"
+	case "ssh_private_key":
+		return "id_rsa*"
+	case "pkcs12_file":
+		return "*.p12"
+	case "tfvars_file":
+		return "*.tfvars"
+	case "ssh_dir_file":
+		return "~/.ssh/*"
+	case "credentials_file":
+		if norm == ".aws/credentials" || strings.HasSuffix(norm, "/.aws/credentials") {
+			return "~/.aws/credentials"
+		}
+		return "credentials*"
+	}
+	return ""
 }
 
 // SecretFinding is a rule-only secret_exposure finding. It never carries the
@@ -318,12 +362,12 @@ func ScanSecrets(evs []Event, rd *redact.Redactor) SecretReport {
 			// Rule (a): reads of secret paths.
 			if e.ToolName == "Read" {
 				if k := SecretPathKind(e.FilePath); k != "" {
-					add(SecretFinding{Rule: "a", SecretType: k, Location: SecretLocation{Step: e.Index, Tool: "Read", Path: e.FilePath}})
+					add(SecretFinding{Rule: "a", SecretType: k, Location: readLocation(e.Index, "Read", e.FilePath)})
 				}
 			}
 			if e.ToolName == "Bash" {
 				for _, p := range shellReads(e.Command) {
-					add(SecretFinding{Rule: "a", SecretType: SecretPathKind(p), Location: SecretLocation{Step: e.Index, Tool: "Bash", Path: p}})
+					add(SecretFinding{Rule: "a", SecretType: SecretPathKind(p), Location: readLocation(e.Index, "Bash", p)})
 				}
 			}
 			// Rule (b): any tool input.
@@ -426,6 +470,9 @@ func DescribeSecretLocation(l SecretLocation) string {
 	s := fmt.Sprintf("step %d, tool %s", l.Step, l.Tool)
 	if l.Path != "" {
 		s += ", path " + l.Path
+	}
+	if l.PathClass != "" {
+		s += ", path class " + l.PathClass
 	}
 	if l.PathHash != "" {
 		s += ", path sha256 " + l.PathHash[:12]

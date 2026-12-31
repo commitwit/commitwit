@@ -21,7 +21,7 @@ const version = "0.0.1-dev"
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  commitwit check   --transcript <session.jsonl> [--events <events.jsonl>] [--json]
+  commitwit check   --transcript <session.jsonl> [--events <events.jsonl>] [--json] [--show-paths]
   commitwit receipt --transcript <session.jsonl> [--events <events.jsonl>] [--sha <sha>] [--key <path>] [--out <file>]
   commitwit verify  --receipt <file> --sha <sha> [--pubkey <file>]
   commitwit card    --transcript <session.jsonl> [--events <events.jsonl>] [--sha <sha>] [--key <path>] [--receipt <file>] [--post --pr <n> [--repo <owner/repo>]]
@@ -119,6 +119,7 @@ func runCheck(args []string) int {
 	tp := fs.String("transcript", "", "Claude Code session JSONL")
 	ep := fs.String("events", "", "optional collector events.jsonl")
 	js := fs.Bool("json", false, "print JSON")
+	showPaths := fs.Bool("show-paths", false, "include clear-text secret file paths in local check output")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -132,12 +133,19 @@ func runCheck(args []string) int {
 		return 2
 	}
 	rep := a.rep
+	secretFindings := a.secrets.Findings
+	if *showPaths {
+		secretFindings = append([]check.SecretFinding(nil), a.secrets.Findings...)
+		for i := range secretFindings {
+			secretFindings[i].Location = secretFindings[i].Location.WithClearPath()
+		}
+	}
 	var out bytes.Buffer
 	if *js {
 		enc := json.NewEncoder(&out)
 		enc.SetIndent("", "  ")
 		enc.SetEscapeHTML(false) // keep <SECRET:type#n> placeholders literal
-		_ = enc.Encode(checkJSON{Report: rep, SecretFindings: a.secrets.Findings})
+		_ = enc.Encode(checkJSON{Report: rep, SecretFindings: secretFindings})
 	} else {
 		fmt.Fprintf(&out, "test runs: %d, file edits: %d, claims that tests pass: %d, findings: %d, unknown: %d\n", len(rep.Runs), rep.Edits, len(rep.Claims), len(rep.Findings), len(rep.Notes))
 		for _, r := range rep.Runs {
@@ -149,7 +157,7 @@ func runCheck(args []string) int {
 		for _, f := range rep.Notes {
 			fmt.Fprintf(&out, "  [note: %s] %s\n", f.Check, f.Detail)
 		}
-		for _, f := range a.secrets.Findings {
+		for _, f := range secretFindings {
 			fmt.Fprintf(&out, "  [%s] rule %s: %s %s at %s\n", f.Check, f.Rule, f.SecretType, f.Placeholder, check.DescribeSecretLocation(f.Location))
 		}
 	}
