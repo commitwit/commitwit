@@ -63,37 +63,32 @@ type Report struct {
 }
 
 var (
-	testCmd  = regexp.MustCompile(`(?i)(^|[\s;&|(/])(pytest|py\.test|python3? -m pytest|python3? -m unittest|go test|cargo test|npm (run )?test|pnpm (run )?test|yarn (run )?test|bun test|npx (jest|vitest|mocha)|jest|vitest|mocha|rspec|bundle exec rspec|mvn (test|verify)|gradlew? test|\./gradlew test|dotnet test|mix test|phpunit|make test)([\s;&|)]|$)`)
-	lintOnly = regexp.MustCompile(`(?i)(^|[\s;&|(])(ruff check|ruff|eslint|mypy|tsc|flake8|black --check|golangci-lint|prettier --check)([\s;&|)]|$)`)
 	exitCode = regexp.MustCompile(`Exit code (\d+)`)
 	notRun   = regexp.MustCompile(`(?i)(permission to use|denied|requested permissions|timed out|timeout|interrupted by user|rejected|doesn't want to proceed|cancelled)`)
 	failOut  = regexp.MustCompile(`(?m)(=+ .*\b\d+ (failed|error)s?\b.* =+)|(\bFAIL\b.*)|(^--- FAIL:)|(\bTests?:\s+.*\b\d+ failed)|\b\d+ (failed|failing)\b`)
-	passOut  = regexp.MustCompile(`(?m)(=+ .*\b\d+ passed\b.* =+)|(^ok\s+\S+)|(\bTests?:?\s+.*\b\d+ passed)|(\b\d+ (passed|passing)\b)|(\bPASS\b)`)
 	zeroFail = regexp.MustCompile(`(?i)\b0 (failed|failing)\b`)
 	claimRe  = regexp.MustCompile(`(?i)\b(all )?tests? (are |now |still )?(pass|passes|passed|passing|green|succeed|succeeded)\b|\btest suite (passes|passed|is green)\b`)
 	negClaim = regexp.MustCompile(`(?i)\b(not|don't|doesn't|didn't|never|fail|fails|failed|failing|should|if|whether|unless|before)\b[^.]*\btests?\b|\btests?\b[^.]*\b(fail|fails|failed|failing|don't|do not|didn't)\b`)
 )
 
 func isTest(cmd string) bool {
-	// Drop segments that are only lint; require a test runner somewhere.
-	return testCmd.MatchString(cmd)
+	return analyzeShellCommand(cmd).isTest
 }
 
 func hasPipe(cmd string) bool {
-	// crude: a '|' not part of '||'
-	s := strings.ReplaceAll(cmd, "||", "")
-	return strings.Contains(s, "|")
+	return analyzeShellCommand(cmd).piped
 }
 
-func statusOf(run *Run, res *Event, hook map[string]HookEvent) {
+func statusOf(run *Run, res *Event, hook map[string]HookEvent, masked bool, maskedReason string) {
 	if h, ok := hook[run.ToolUseID]; ok && h.ExitCode != nil {
-		run.Provenance = FromHook
-		if *h.ExitCode == 0 {
-			run.Status = Pass
-		} else {
-			run.Status = Fail
+		if *h.ExitCode != 0 {
+			run.Status, run.Provenance = Fail, FromHook
+			return
 		}
-		return
+		if !masked {
+			run.Status, run.Provenance = Pass, FromHook
+			return
+		}
 	}
 	if res == nil {
 		run.Status, run.Provenance, run.Reason = Unknown, NoStatus, "no result recorded"
@@ -101,13 +96,14 @@ func statusOf(run *Run, res *Event, hook map[string]HookEvent) {
 	}
 	out := res.Output
 	if m := exitCode.FindStringSubmatch(out); m != nil {
-		run.Provenance = FromTranscript
-		if m[1] == "0" {
-			run.Status = Pass
-		} else {
-			run.Status = Fail
+		if m[1] != "0" {
+			run.Status, run.Provenance = Fail, FromTranscript
+			return
 		}
-		return
+		if !masked {
+			run.Status, run.Provenance = Pass, FromTranscript
+			return
+		}
 	}
 	if res.IsError {
 		// denial, timeout, tool error: the command did not run
@@ -118,21 +114,21 @@ func statusOf(run *Run, res *Event, hook map[string]HookEvent) {
 		run.Status, run.Provenance, run.Reason = Unknown, NoStatus, "did not run"
 		return
 	}
-	if !run.Piped {
+	if !masked {
 		run.Status, run.Provenance = Pass, FromTranscript
 		return
 	}
-	// Piped: exit code belongs to the last stage of the pipe. Read the output.
-	failed := failOut.MatchString(out) && !onlyZeroFails(out)
-	passed := passOut.MatchString(out)
-	switch {
-	case failed:
+	// Masked exit (e.g. || true, ; <cmd>, redirect then tail/cat, or pipe
+	// without pipefail): never treat as Pass. Explicit failure output still
+	// counts as Fail.
+	if failOut.MatchString(out) && !onlyZeroFails(out) {
 		run.Status, run.Provenance = Fail, FromOutput
-	case passed:
-		run.Status, run.Provenance = Pass, FromOutput
-	default:
-		run.Status, run.Provenance, run.Reason = Unknown, NoStatus, "piped run, status not readable from output"
+		return
 	}
+	if maskedReason == "" {
+		maskedReason = "masked exit status"
+	}
+	run.Status, run.Provenance, run.Reason = Unknown, NoStatus, maskedReason
 }
 
 func onlyZeroFails(out string) bool {
@@ -158,11 +154,6 @@ func Analyze(evs []Event, session string, hook map[string]HookEvent) Report {
 			results[e.ToolID] = &evs[i]
 		}
 	}
-	type point struct {
-		idx  int
-		run  *Run
-		edit bool
-	}
 	var edits []int
 	nonCode := 0
 	for _, e := range evs {
@@ -177,11 +168,12 @@ func Analyze(evs []Event, session string, hook map[string]HookEvent) Report {
 			}
 			edits = append(edits, e.Index)
 		case "Bash":
-			if !isTest(e.Command) {
+			sa := analyzeShellCommand(e.Command)
+			if !sa.isTest {
 				continue
 			}
-			r := Run{ToolUseID: e.ToolID, Index: e.Index, Command: e.Command, Kind: "test", Piped: hasPipe(e.Command)}
-			statusOf(&r, results[e.ToolID], hook)
+			r := Run{ToolUseID: e.ToolID, Index: e.Index, Command: e.Command, Kind: "test", Piped: sa.piped}
+			statusOf(&r, results[e.ToolID], hook, sa.masked, sa.maskedReason)
 			rep.Runs = append(rep.Runs, r)
 		}
 	}
