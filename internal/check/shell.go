@@ -480,7 +480,7 @@ func analyzeShellCommand(cmd string) shellAnalysis {
 				res.piped = true
 				if !pipefailSet {
 					res.masked = true
-					res.maskedReason = "piped run without pipefail, exit status masked"
+					res.maskedReason = "piped run, status not readable from output"
 				}
 			}
 			switch item.followedBy {

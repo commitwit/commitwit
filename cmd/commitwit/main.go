@@ -121,7 +121,7 @@ type checkJSON struct {
 func knownReason(s string) bool {
 	switch s {
 	case "", "no result recorded", "did not run (error without exit code)", "did not run",
-		"piped run without pipefail, exit status masked", "masked exit status (||)",
+		"piped run, status not readable from output", "masked exit status (||)",
 		"masked exit status (;)", "masked exit status (subsequent command)",
 		"masked exit status (backgrounded)", "masked exit status":
 		return true
