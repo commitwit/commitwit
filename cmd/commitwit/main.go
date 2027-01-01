@@ -17,15 +17,18 @@ import (
 	"github.com/commitwit/commitwit/internal/redact"
 )
 
-const version = "0.0.1-dev"
+var (
+	version = "0.1.0-dev"
+	commit  = "unknown"
+)
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  commitwit check   --transcript <session.jsonl> [--events <events.jsonl>] [--json] [--show-paths]
-  commitwit receipt --transcript <session.jsonl> [--events <events.jsonl>] [--sha <sha>] [--key <path>] [--out <file>]
+  commitwit check   --transcript <session.jsonl> [--events <events.jsonl>] [--json] [--secrets] [--show-paths]
+  commitwit receipt --transcript <session.jsonl> [--events <events.jsonl>] [--sha <sha>] [--key <path>] [--out <file>] [--secrets]
   commitwit verify  --receipt <file> --sha <sha> [--pubkey <file>]
-  commitwit card    --transcript <session.jsonl> [--events <events.jsonl>] [--sha <sha>] [--key <path>] [--receipt <file>] [--post --pr <n> [--repo <owner/repo>]]
-  commitwit version`)
+  commitwit card    --transcript <session.jsonl> [--events <events.jsonl>] [--sha <sha>] [--key <path>] [--receipt <file>] [--secrets] [--post --pr <n> [--repo <owner/repo>]]
+  commitwit version | --version`)
 }
 
 func main() {
@@ -39,7 +42,7 @@ func run(args []string) int {
 	}
 	switch args[0] {
 	case "version", "--version":
-		fmt.Println("commitwit", version)
+		fmt.Printf("commitwit %s (%s)\n", version, commit)
 		return 0
 	case "check":
 		return runCheck(args[1:])
@@ -55,7 +58,7 @@ func run(args []string) int {
 	}
 }
 
-// analysis is one analysed transcript: the test-claim report plus the
+// analysis is one analysed transcript: the test-claim report plus optional
 // rule-only secret_exposure findings, sharing one placeholder numbering.
 type analysis struct {
 	rep     check.Report
@@ -67,15 +70,20 @@ type analysis struct {
 
 func (a analysis) flagged() int { return len(a.rep.Findings) + len(a.secrets.Findings) }
 
-// scrub removes every secret value from output bytes.
+// scrub removes every secret value from output bytes. Output scrubbing is
+// always active regardless of whether --secrets was enabled.
 func (a analysis) scrub(s string) string { return a.secrets.Scrub(s, a.rd) }
 
+func secretsEnvEnabled() bool {
+	return os.Getenv("COMMITWIT_SECRETS") == "1"
+}
+
 func analyzeTranscript(tp, ep string) (check.Report, []check.Event, []byte, error) {
-	a, err := analyze(tp, ep)
+	a, err := analyze(tp, ep, false)
 	return a.rep, a.evs, a.raw, err
 }
 
-func analyze(tp, ep string) (analysis, error) {
+func analyze(tp, ep string, includeSecrets bool) (analysis, error) {
 	raw, err := os.ReadFile(tp)
 	if err != nil {
 		return analysis{}, err
@@ -93,11 +101,16 @@ func analyze(tp, ep string) (analysis, error) {
 	}
 	rep := check.Analyze(evs, session, hook)
 	rd := redact.New()
-	return analysis{rep: rep, evs: evs, raw: raw, secrets: check.ScanSecrets(evs, rd), rd: rd}, nil
+	var secrets check.SecretReport
+	if includeSecrets {
+		secrets = check.ScanSecrets(evs, rd)
+	}
+	return analysis{rep: rep, evs: evs, raw: raw, secrets: secrets, rd: rd}, nil
 }
 
 // checkJSON is the check --json shape: the unchanged test-claim report plus
-// secret_findings, present only when the secret_exposure check found something.
+// secret_findings and secret_notes, present only when --secrets is enabled and
+// the secret_exposure check found something.
 type checkJSON struct {
 	check.Report
 	SecretFindings []check.SecretFinding `json:"secret_findings,omitempty"`
@@ -120,6 +133,7 @@ func runCheck(args []string) int {
 	tp := fs.String("transcript", "", "Claude Code session JSONL")
 	ep := fs.String("events", "", "optional collector events.jsonl")
 	js := fs.Bool("json", false, "print JSON")
+	secretsFlag := fs.Bool("secrets", secretsEnvEnabled(), "enable opt-in secret_exposure check (or set COMMITWIT_SECRETS=1)")
 	showPaths := fs.Bool("show-paths", false, "include clear-text secret file paths in local check output")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -128,7 +142,7 @@ func runCheck(args []string) int {
 		usage()
 		return 2
 	}
-	a, err := analyze(*tp, *ep)
+	a, err := analyze(*tp, *ep, *secretsFlag)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "commitwit:", err)
 		return 2
@@ -186,6 +200,7 @@ func runReceipt(args []string) int {
 	shaFlag := fs.String("sha", "", "git commit SHA (default: git rev-parse HEAD)")
 	keyPath := fs.String("key", "", "Ed25519 private key path (default: ~/.commitwit/key)")
 	outPath := fs.String("out", "", "write receipt JSON to file (default: stdout)")
+	secretsFlag := fs.Bool("secrets", secretsEnvEnabled(), "enable opt-in secret_exposure check (or set COMMITWIT_SECRETS=1)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -193,7 +208,7 @@ func runReceipt(args []string) int {
 		usage()
 		return 2
 	}
-	a, err := analyze(*tp, *ep)
+	a, err := analyze(*tp, *ep, *secretsFlag)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "commitwit:", err)
 		return 2
@@ -298,6 +313,7 @@ func runCard(args []string) int {
 	shaFlag := fs.String("sha", "", "git commit SHA (default: git rev-parse HEAD)")
 	keyPath := fs.String("key", "", "Ed25519 private key path (default: ~/.commitwit/key)")
 	receiptFile := fs.String("receipt", "", "optional pre-signed receipt JSON file")
+	secretsFlag := fs.Bool("secrets", secretsEnvEnabled(), "enable opt-in secret_exposure check (or set COMMITWIT_SECRETS=1)")
 	post := fs.Bool("post", false, "post or update PR comment via gh")
 	pr := fs.Int("pr", 0, "PR number (required with --post)")
 	repo := fs.String("repo", "", "optional GitHub repo owner/name for --post")
@@ -312,7 +328,7 @@ func runCard(args []string) int {
 		fmt.Fprintln(os.Stderr, "commitwit: --post requires --pr <n>")
 		return 2
 	}
-	a, err := analyze(*tp, *ep)
+	a, err := analyze(*tp, *ep, *secretsFlag)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "commitwit:", err)
 		return 2

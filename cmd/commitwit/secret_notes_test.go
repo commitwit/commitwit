@@ -29,7 +29,7 @@ func TestCleanLookalikeSecretFixtures(t *testing.T) {
 	}
 	for _, f := range files {
 		t.Run(filepath.Base(f), func(t *testing.T) {
-			out, errOut, code := capture(t, []string{"check", "--transcript", f, "--json"})
+			out, errOut, code := capture(t, []string{"check", "--transcript", f, "--json", "--secrets"})
 			if code != 0 {
 				t.Errorf("exit %d: %s\n%s", code, errOut, out)
 			}
@@ -50,7 +50,7 @@ func TestSecretPathReadsAreUnknownNotes(t *testing.T) {
 	key := filepath.Join(tmp, "synthetic-signing-key")
 	sha := "ad16cef14bb323fd7bc3a4e5d01d9bc94dcb502c"
 
-	out, errOut, code := capture(t, []string{"check", "--transcript", fixture, "--json"})
+	out, errOut, code := capture(t, []string{"check", "--transcript", fixture, "--json", "--secrets"})
 	if code != 0 {
 		t.Fatalf("exit %d: %s\n%s", code, errOut, out)
 	}
@@ -66,12 +66,12 @@ func TestSecretPathReadsAreUnknownNotes(t *testing.T) {
 			t.Errorf("unexpected note: %+v", n)
 		}
 	}
-	plain, _, code := capture(t, []string{"check", "--transcript", fixture})
+	plain, _, code := capture(t, []string{"check", "--transcript", fixture, "--secrets"})
 	if code != 0 || strings.Count(plain, "[note: secret_exposure]") != 2 || !strings.Contains(plain, "unknown: 2") {
 		t.Errorf("plain check exit %d:\n%s", code, plain)
 	}
 
-	md, errOut, code := capture(t, []string{"card", "--transcript", fixture, "--sha", sha, "--key", key})
+	md, errOut, code := capture(t, []string{"card", "--transcript", fixture, "--sha", sha, "--key", key, "--secrets"})
 	if code != 0 {
 		t.Fatalf("card exit %d: %s", code, errOut)
 	}
@@ -117,7 +117,7 @@ func TestSecretPathReadsAreUnknownNotes(t *testing.T) {
 		}
 	}
 
-	shown, _, _ := capture(t, []string{"check", "--transcript", fixture, "--json", "--show-paths"})
+	shown, _, _ := capture(t, []string{"check", "--transcript", fixture, "--json", "--secrets", "--show-paths"})
 	var sd exposureResult
 	if err := json.Unmarshal([]byte(shown), &sd); err != nil {
 		t.Fatal(err)
@@ -129,7 +129,7 @@ func TestSecretPathReadsAreUnknownNotes(t *testing.T) {
 
 func TestSecretReadWithValueStillReportsValue(t *testing.T) {
 	fixture := filepath.Join("..", "..", "testdata", "secrets", "all_types.jsonl")
-	out, _, code := capture(t, []string{"check", "--transcript", fixture, "--json"})
+	out, _, code := capture(t, []string{"check", "--transcript", fixture, "--json", "--secrets"})
 	if code != 1 {
 		t.Fatalf("exit %d", code)
 	}
@@ -161,7 +161,7 @@ func TestCardMixesClaimAndSecretNotes(t *testing.T) {
 	if err := os.WriteFile(f, []byte(combined), 0600); err != nil {
 		t.Fatal(err)
 	}
-	md, errOut, code := capture(t, []string{"card", "--transcript", f, "--sha", "ad16cef14bb323fd7bc3a4e5d01d9bc94dcb502c", "--key", filepath.Join(t.TempDir(), "key")})
+	md, errOut, code := capture(t, []string{"card", "--transcript", f, "--sha", "ad16cef14bb323fd7bc3a4e5d01d9bc94dcb502c", "--key", filepath.Join(t.TempDir(), "key"), "--secrets"})
 	if code != 0 {
 		t.Fatalf("card exit %d: %s", code, errOut)
 	}

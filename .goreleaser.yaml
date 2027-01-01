@@ -1,0 +1,66 @@
+version: 2
+
+project_name: commitwit
+
+release:
+  github:
+    owner: commitwit
+    name: commitwit
+
+builds:
+  - id: commitwit
+    main: ./cmd/commitwit
+    binary: commitwit
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{.Version}} -X main.commit={{.ShortCommit}}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+
+homebrew_casks:
+  - name: commitwit
+    binaries:
+      - commitwit
+    homepage: https://github.com/commitwit/commitwit
+    description: Verify AI coding agent test claims and sign allowlist-only PR receipts
+    directory: Casks
+    repository:
+      owner: commitwit
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    commit_author:
+      name: commitwit-bot
+      email: bot@commitwit.com
+    commit_msg_template: "Brew cask update for {{ .ProjectName }} version {{ .Tag }}"

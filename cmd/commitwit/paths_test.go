@@ -86,11 +86,11 @@ func TestNoFixturePathsInPostedOutput(t *testing.T) {
 	for _, fixture := range fixtures {
 		t.Run(filepath.Base(fixture), func(t *testing.T) {
 			paths := fixturePaths(t, fixture)
-			receiptOut, errOut, code := capture(t, []string{"receipt", "--transcript", fixture, "--sha", sha, "--key", key})
+			receiptOut, errOut, code := capture(t, []string{"receipt", "--transcript", fixture, "--sha", sha, "--key", key, "--secrets"})
 			if code != 0 {
 				t.Fatalf("receipt exit %d: %s", code, errOut)
 			}
-			cardOut, errOut, code := capture(t, []string{"card", "--transcript", fixture, "--sha", sha, "--key", key})
+			cardOut, errOut, code := capture(t, []string{"card", "--transcript", fixture, "--sha", sha, "--key", key, "--secrets"})
 			if code != 0 {
 				t.Fatalf("card exit %d: %s", code, errOut)
 			}
@@ -104,8 +104,8 @@ func TestNoFixturePathsInPostedOutput(t *testing.T) {
 				"embedded card": string(embedded),
 			}
 			if strings.Contains(fixture, string(filepath.Separator)+"secrets"+string(filepath.Separator)) {
-				jsonOut, _, c1 := capture(t, []string{"check", "--transcript", fixture, "--json"})
-				plainOut, _, c2 := capture(t, []string{"check", "--transcript", fixture})
+				jsonOut, _, c1 := capture(t, []string{"check", "--transcript", fixture, "--json", "--secrets"})
+				plainOut, _, c2 := capture(t, []string{"check", "--transcript", fixture, "--secrets"})
 				if c1 > 1 || c2 > 1 {
 					t.Fatalf("check exit codes %d, %d", c1, c2)
 				}
@@ -142,7 +142,7 @@ func TestCheckShowPaths(t *testing.T) {
 	}
 	read := func(args ...string) report {
 		t.Helper()
-		out, errOut, code := capture(t, append([]string{"check", "--transcript", fixture}, args...))
+		out, errOut, code := capture(t, append([]string{"check", "--transcript", fixture, "--secrets"}, args...))
 		if code != 1 {
 			t.Fatalf("exit %d: %s", code, errOut)
 		}
@@ -191,7 +191,7 @@ func TestCheckShowPaths(t *testing.T) {
 			t.Errorf("--show-paths should only add rule (a) paths: %+v", f)
 		}
 	}
-	plain, _, _ := capture(t, []string{"check", "--transcript", fixture, "--show-paths"})
+	plain, _, _ := capture(t, []string{"check", "--transcript", fixture, "--secrets", "--show-paths"})
 	for p := range want {
 		if !strings.Contains(plain, "path "+p) {
 			t.Errorf("--show-paths plain output missing %q:\n%s", p, plain)
@@ -200,7 +200,7 @@ func TestCheckShowPaths(t *testing.T) {
 
 	tmp := t.TempDir()
 	sha := "ad16cef14bb323fd7bc3a4e5d01d9bc94dcb502c"
-	cardOut, errOut, code := capture(t, []string{"card", "--transcript", fixture, "--sha", sha, "--key", filepath.Join(tmp, "key")})
+	cardOut, errOut, code := capture(t, []string{"card", "--transcript", fixture, "--sha", sha, "--key", filepath.Join(tmp, "key"), "--secrets"})
 	if code != 0 {
 		t.Fatalf("card exit %d: %s", code, errOut)
 	}

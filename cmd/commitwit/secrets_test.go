@@ -59,11 +59,11 @@ func TestNoRawSecretInAnyOutput(t *testing.T) {
 
 	var outputs []string
 	for _, args := range [][]string{
-		{"check", "--transcript", fixture, "--json"},
-		{"check", "--transcript", fixture},
-		{"receipt", "--transcript", fixture, "--sha", sha, "--key", key},
-		{"receipt", "--transcript", fixture, "--sha", sha, "--key", key, "--out", receiptFile},
-		{"card", "--transcript", fixture, "--sha", sha, "--key", key},
+		{"check", "--transcript", fixture, "--json", "--secrets"},
+		{"check", "--transcript", fixture, "--secrets"},
+		{"receipt", "--transcript", fixture, "--sha", sha, "--key", key, "--secrets"},
+		{"receipt", "--transcript", fixture, "--sha", sha, "--key", key, "--out", receiptFile, "--secrets"},
+		{"card", "--transcript", fixture, "--sha", sha, "--key", key, "--secrets"},
 	} {
 		out, errOut, code := capture(t, args)
 		if code != 0 && code != 1 {
@@ -84,7 +84,7 @@ func TestNoRawSecretInAnyOutput(t *testing.T) {
 		}
 	}
 
-	checkOut, _, _ := capture(t, []string{"check", "--transcript", fixture, "--json"})
+	checkOut, _, _ := capture(t, []string{"check", "--transcript", fixture, "--json", "--secrets"})
 	if !strings.Contains(checkOut, "<SECRET:github_token#1>") || strings.Contains(checkOut, `\u003cSECRET`) {
 		t.Errorf("expected literal placeholders in check JSON:\n%s", checkOut)
 	}
@@ -102,11 +102,11 @@ func TestNoRawSecretInAnyOutput(t *testing.T) {
 			}
 		}
 	}
-	receiptOut, _, _ := capture(t, []string{"receipt", "--transcript", fixture, "--sha", sha, "--key", key})
+	receiptOut, _, _ := capture(t, []string{"receipt", "--transcript", fixture, "--sha", sha, "--key", key, "--secrets"})
 	if !strings.Contains(receiptOut, `"secret_exposure":`) {
 		t.Errorf("receipt missing secret_exposure count: %s", receiptOut)
 	}
-	cardOut, _, _ := capture(t, []string{"card", "--transcript", fixture, "--sha", sha, "--key", key})
+	cardOut, _, _ := capture(t, []string{"card", "--transcript", fixture, "--sha", sha, "--key", key, "--secrets"})
 	if !strings.Contains(cardOut, "#### Secret exposure") {
 		t.Errorf("card missing secret exposure section:\n%s", cardOut)
 	}
