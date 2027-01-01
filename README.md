@@ -46,12 +46,14 @@ go build -o commitwit ./cmd/commitwit
 
 ## Checks
 
-By default, `commitwit check`, `commitwit receipt`, and `commitwit card` run the frozen test-claim checks (`checker-2026-12-29`):
+By default, `commitwit check`, `commitwit receipt`, and `commitwit card` run the test-claim checks in v0.1.1 (`d3b39e8`):
 
 - `claim_no_run`: the assistant claimed tests pass, but no test run is recorded before the claim.
 - `claim_contradicted`: the assistant claimed tests pass, but the last test run failed.
 - `stale_pass`: files were edited after the last passing test run and before the claim.
 - `claim_unknown` (note only): the last test run's status could not be read.
+
+The benchmark table at https://github.com/commitwit/bench reports results for both v0.1.0 (`checker-2026-12-29`) and v0.1.1 (`d3b39e8`). As a regression gate, CI still runs `scripts/identity-check.sh`, which compares the default `check` output and exit codes on the public `testdata` fixtures against `checker-2026-12-29`. This comparison is limited to those public fixtures and does not mean the two versions behave identically on every transcript.
 
 ### Opt-in secret exposure check (`--secrets`)
 
@@ -137,6 +139,8 @@ The renderer limits cards to 50 rows per section and normally keeps the card wit
 
 `card --receipt <file>` accepts a previously generated receipt only if it is strictly valid and its signature verifies against the key selected by `--key` (or the default key). If `--sha` is also given, the receipt must match that commit. The supplied receipt is also scanned for secrets. A failed check exits with code 2.
 
+`card --receipt <file>` verifies the receipt's signature against your local signing key: `~/.commitwit/key` by default, or the private key selected by `--key`. Building a card from a receipt therefore needs that private key. Someone holding only the receipt can't build a card, but can run `commitwit verify --receipt receipt.json --sha <sha>` without the private key.
+
 CommitWit never commits files to your repository.
 
 ### 4. `commitwit --version`
@@ -163,7 +167,7 @@ See [https://github.com/commitwit/action](https://github.com/commitwit/action) f
 
 ## Privacy
 
-Runs on your machine, with no CommitWit server. Nothing is committed to your repo. The PR card and its signed receipt carry counts, statuses, check names, session timestamps, the commit SHA and tool version, your public signing key, and unsalted hashes of file paths and of the session transcript (with --secrets, also tool names), never your code, commands or output.
+Runs on your machine, with no CommitWit server. CommitWit commits nothing to your repo. The PR card and its signed receipt carry counts, statuses, check names, session timestamps, the commit SHA and tool version, your public signing key, and unsalted hashes of file paths and of the session transcript (with --secrets, also tool names, secret types and step numbers), never your code, commands or output.
 
 Running `commitwit check`, `commitwit receipt`, `commitwit verify`, or `commitwit card` without `--post` performs no network requests; nothing leaves your laptop.
 
@@ -205,7 +209,7 @@ When you run `commitwit card --post --pr <n>`, CommitWit invokes your local `gh`
    - Findings: each finding's check name, the source of the related test-run status, and a description of the finding.
    - With `--secrets`, secret exposure rows: the rule, secret type, placeholder (never the secret value), step number, tool name, secret-path pattern class and the first 12 characters of the unsalted file path hash.
    - Unknown-status notes: the note's check name, status source and description, including the reason the test status is unknown.
-   - With `--secrets`, secret-path read notes: the step number, tool name, secret-path pattern class and the first 12 characters of the unsalted file path hash.
+   - With `--secrets`, secret-path read notes: the fixed check name `secret_exposure`, the fixed label `rule a`, the step number, tool name, secret-path pattern class and the first 12 characters of the unsalted file path hash. Each note begins ``- **secret_exposure** (_unknown_): rule a: read of a secret path at step`` in Markdown, which renders as **secret_exposure** (_unknown_): rule a: read of a secret path at step….
    - Test runs table: the run number, status, source of that status, and whether the run was piped.
    - Omission and truncation notes: how many rows were omitted, or that the card was shortened to fit the size limit.
 
