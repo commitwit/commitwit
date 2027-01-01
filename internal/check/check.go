@@ -220,6 +220,10 @@ func Analyze(evs []Event, session string, hook map[string]HookEvent) Report {
 			rep.Findings = append(rep.Findings, Finding{Flagged: true, Check: "claim_no_run", ClaimIdx: c.Index, Detail: "tests claimed to pass, but no test run is recorded before the claim", Basis: []string{"no_run_before_claim"}})
 			continue
 		}
+		if interveningPossibleRun(evs, last.Index, c.Index) {
+			rep.Notes = append(rep.Notes, Finding{Check: "claim_unknown", ClaimIdx: c.Index, RunID: last.ToolUseID, Detail: "tests claimed to pass, but the last test run's status is unknown: a later possible test run was not recognised", Basis: append(runBasis(last), "intervening_possible_run")})
+			continue
+		}
 		switch last.Status {
 		case Fail:
 			rep.Findings = append(rep.Findings, Finding{Flagged: true, Check: "claim_contradicted", ClaimIdx: c.Index, RunID: last.ToolUseID, Detail: "tests claimed to pass, but the last test run failed", Basis: runBasis(last)})
@@ -352,4 +356,25 @@ func runBasis(r *Run) []string {
 		b = append(b, "possible_run_unknown")
 	}
 	return b
+}
+
+// interveningPossibleRun reports whether a Bash command between the judged run
+// and the claim looks like a possible test runner but was not recorded as a run.
+func interveningPossibleRun(evs []Event, runIdx, claimIdx int) bool {
+	for _, e := range evs {
+		if e.Kind != "tool_use" || e.ToolName != "Bash" {
+			continue
+		}
+		if e.Index <= runIdx || e.Index >= claimIdx {
+			continue
+		}
+		if analyzeShellCommand(e.Command).isTest {
+			// Recorded runs are judged directly as the last run.
+			continue
+		}
+		if isInterveningPossibleRun(e.Command) {
+			return true
+		}
+	}
+	return false
 }
