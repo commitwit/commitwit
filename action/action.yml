@@ -9,9 +9,13 @@ inputs:
     description: Expected PR head commit SHA to verify against.
     required: true
   commitwit-ref:
-    description: Go module version or git ref for github.com/commitwit/commitwit (or "local" to build from ./cmd/commitwit).
+    description: Go module version or git ref for github.com/commitwit/commitwit (or "local" to build from source in the checked-out repository).
     required: false
     default: latest
+  source-dir:
+    description: With commitwit-ref "local", the directory of the CommitWit Go module to build (must contain cmd/commitwit). The repository must be checked out first.
+    required: false
+    default: "."
   go-version:
     description: Go toolchain version used to build CommitWit.
     required: false
@@ -29,10 +33,15 @@ runs:
       shell: bash
       env:
         COMMITWIT_REF: ${{ inputs.commitwit-ref }}
+        SOURCE_DIR: ${{ inputs.source-dir }}
       run: |
         set -euo pipefail
-        if [ "${COMMITWIT_REF}" = "local" ] && [ -d "./cmd/commitwit" ]; then
-          go build -o "${RUNNER_TEMP}/commitwit" ./cmd/commitwit
+        if [ "${COMMITWIT_REF}" = "local" ]; then
+          if [ ! -d "${SOURCE_DIR}/cmd/commitwit" ]; then
+            echo "::error::commitwit-ref is 'local' but ${SOURCE_DIR}/cmd/commitwit was not found. Check out the repository before this step and set source-dir."
+            exit 1
+          fi
+          (cd "${SOURCE_DIR}" && go build -o "${RUNNER_TEMP}/commitwit" ./cmd/commitwit)
         else
           GOBIN="${RUNNER_TEMP}" go install "github.com/commitwit/commitwit/cmd/commitwit@${COMMITWIT_REF}"
         fi
