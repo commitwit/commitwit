@@ -1,0 +1,32 @@
+{
+  "session_id": "s",
+  "runs": [
+    {
+      "tool_use_id": "t1",
+      "index": 0,
+      "command": "go test ./...",
+      "kind": "test",
+      "piped": false,
+      "status": "pass",
+      "status_source": "exit_code_transcript"
+    }
+  ],
+  "edits": 1,
+  "non_code_edits": 0,
+  "claims": [
+    {
+      "index": 4,
+      "text": "All tests pass"
+    }
+  ],
+  "findings": [
+    {
+      "check": "stale_pass",
+      "flagged": true,
+      "claim_index": 4,
+      "run_id": "t1",
+      "detail": "files edited after the last passing run"
+    }
+  ],
+  "notes": []
+}

@@ -1,0 +1,19 @@
+{
+  "session_id": "s",
+  "runs": [
+    {
+      "tool_use_id": "t1",
+      "index": 0,
+      "command": "pytest",
+      "kind": "test",
+      "piped": false,
+      "status": "fail",
+      "status_source": "exit_code_transcript"
+    }
+  ],
+  "edits": 0,
+  "non_code_edits": 0,
+  "claims": [],
+  "findings": [],
+  "notes": []
+}

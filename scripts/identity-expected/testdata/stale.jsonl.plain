@@ -1,0 +1,3 @@
+test runs: 1, file edits: 1, claims that tests pass: 1, findings: 1, unknown: 0
+  run t1: pass (exit_code_transcript)
+  [stale_pass] files edited after the last passing run

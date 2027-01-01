@@ -1,0 +1,2 @@
+test runs: 1, file edits: 0, claims that tests pass: 0, findings: 0, unknown: 0
+  run t1: fail (exit_code_transcript)

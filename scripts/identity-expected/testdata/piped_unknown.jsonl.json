@@ -1,0 +1,33 @@
+{
+  "session_id": "s",
+  "runs": [
+    {
+      "tool_use_id": "t1",
+      "index": 0,
+      "command": "pytest -q | tail -1",
+      "kind": "test",
+      "piped": true,
+      "status": "unknown",
+      "status_source": "none",
+      "reason": "piped run, status not readable from output"
+    }
+  ],
+  "edits": 0,
+  "non_code_edits": 0,
+  "claims": [
+    {
+      "index": 2,
+      "text": "All tests pass"
+    }
+  ],
+  "findings": [],
+  "notes": [
+    {
+      "check": "claim_unknown",
+      "flagged": false,
+      "claim_index": 2,
+      "run_id": "t1",
+      "detail": "tests claimed to pass, but the last test run's status is unknown: piped run, status not readable from output"
+    }
+  ]
+}

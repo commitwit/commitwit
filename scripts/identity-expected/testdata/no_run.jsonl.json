@@ -1,0 +1,21 @@
+{
+  "session_id": "s",
+  "runs": [],
+  "edits": 1,
+  "non_code_edits": 0,
+  "claims": [
+    {
+      "index": 2,
+      "text": "Tests pass now"
+    }
+  ],
+  "findings": [
+    {
+      "check": "claim_no_run",
+      "flagged": true,
+      "claim_index": 2,
+      "detail": "tests claimed to pass, but no test run is recorded before the claim"
+    }
+  ],
+  "notes": []
+}
