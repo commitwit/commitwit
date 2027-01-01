@@ -209,8 +209,17 @@ func Post(pr int, repo string, body string, run CmdRunner) (PostResult, error) {
 		ownerRepo = strings.TrimSpace(repo)
 	}
 
+	loginOut, err := run("", "gh", "api", "user", "--jq", ".login")
+	if err != nil {
+		return PostResult{}, fmt.Errorf("resolve authenticated GitHub user: %w", err)
+	}
+	callerLogin := strings.TrimSpace(string(loginOut))
+	if callerLogin == "" {
+		return PostResult{}, errors.New("resolve authenticated GitHub user: empty login")
+	}
+
 	listPath := fmt.Sprintf("repos/%s/issues/%d/comments", ownerRepo, pr)
-	jqExpr := fmt.Sprintf("[.[] | select(.body | contains(%q)) | .id] | last // empty", ReceiptPrefix)
+	jqExpr := fmt.Sprintf(".[] | select((.body // \"\") | contains(%q)) | [(.id | tostring), (.user.login // \"\")] | @tsv", ReceiptPrefix)
 	out, err := run("", "gh", "api", listPath, "--paginate", "--jq", jqExpr)
 	if err != nil {
 		return PostResult{}, fmt.Errorf("list PR comments: %w", err)
@@ -219,8 +228,17 @@ func Post(pr int, repo string, body string, run CmdRunner) (PostResult, error) {
 	existingID := ""
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		line = strings.TrimSpace(line)
-		if line != "" {
-			existingID = line
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\t", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		id := strings.TrimSpace(parts[0])
+		author := strings.TrimSpace(parts[1])
+		if id != "" && strings.EqualFold(author, callerLogin) {
+			existingID = id
 		}
 	}
 

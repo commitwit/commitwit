@@ -119,6 +119,9 @@ func TestPostCreateAndUpdate(t *testing.T) {
 	var calls []call
 	res, err := Post(17, "", "card body", func(stdin string, name string, args ...string) ([]byte, error) {
 		calls = append(calls, call{stdin: stdin, name: name, args: args})
+		if len(args) >= 2 && args[0] == "api" && args[1] == "user" {
+			return []byte("alice\n"), nil
+		}
 		if len(args) > 0 && args[0] == "api" {
 			return []byte(""), nil
 		}
@@ -130,19 +133,22 @@ func TestPostCreateAndUpdate(t *testing.T) {
 	if res.Updated {
 		t.Fatal("expected Updated=false for new comment")
 	}
-	if len(calls) != 2 {
-		t.Fatalf("expected 2 gh calls, got %d", len(calls))
+	if len(calls) != 3 {
+		t.Fatalf("expected 3 gh calls, got %d", len(calls))
 	}
-	if calls[1].name != "gh" || strings.Join(calls[1].args, " ") != "pr comment 17 --body-file -" || calls[1].stdin != "card body" {
-		t.Fatalf("unexpected create call: %+v", calls[1])
+	if calls[2].name != "gh" || strings.Join(calls[2].args, " ") != "pr comment 17 --body-file -" || calls[2].stdin != "card body" {
+		t.Fatalf("unexpected create call: %+v", calls[2])
 	}
 
-	// Case 2: existing comment 99 -> gh api -X PATCH
+	// Case 2: existing comment 99 authored by caller (case-insensitive) -> gh api -X PATCH
 	calls = nil
 	res, err = Post(17, "commitwit/demo", "updated body", func(stdin string, name string, args ...string) ([]byte, error) {
 		calls = append(calls, call{stdin: stdin, name: name, args: args})
 		if len(calls) == 1 {
-			return []byte("99\n"), nil
+			return []byte("Alice\n"), nil
+		}
+		if len(calls) == 2 {
+			return []byte("88\tbob\n99\talice\n100\tcharlie\n"), nil
 		}
 		return []byte("{}"), nil
 	})
@@ -153,7 +159,30 @@ func TestPostCreateAndUpdate(t *testing.T) {
 		t.Fatalf("expected Updated=true CommentID=99, got %+v", res)
 	}
 	wantPatch := "api -X PATCH repos/commitwit/demo/issues/comments/99 -F body=@-"
-	if strings.Join(calls[1].args, " ") != wantPatch || calls[1].stdin != "updated body" {
-		t.Fatalf("unexpected patch call: %+v", calls[1])
+	if strings.Join(calls[2].args, " ") != wantPatch || calls[2].stdin != "updated body" {
+		t.Fatalf("unexpected patch call: %+v", calls[2])
+	}
+
+	// Case 3: existing marker comment authored by someone else -> must create new comment, never PATCH theirs
+	calls = nil
+	res, err = Post(17, "commitwit/demo", "new card body", func(stdin string, name string, args ...string) ([]byte, error) {
+		calls = append(calls, call{stdin: stdin, name: name, args: args})
+		if len(calls) == 1 {
+			return []byte("alice\n"), nil
+		}
+		if len(calls) == 2 {
+			return []byte("88\tbob\n"), nil
+		}
+		return []byte("https://github.com/commitwit/demo/pull/17#issuecomment-101"), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Updated {
+		t.Fatalf("expected Updated=false when only other user's comment exists, got %+v", res)
+	}
+	wantCreate := "pr comment 17 --body-file - --repo commitwit/demo"
+	if strings.Join(calls[2].args, " ") != wantCreate || calls[2].stdin != "new card body" {
+		t.Fatalf("unexpected create call: %+v", calls[2])
 	}
 }
