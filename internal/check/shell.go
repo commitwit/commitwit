@@ -565,6 +565,11 @@ func analyzeShellCommand(cmd string) shellAnalysis {
 
 func analyzeShellCommandDepth(cmd string, depth int) shellAnalysis {
 	if depth > maxShellRecurseDepth {
+		// Nested deeper than the cap: if the remaining text names a test runner,
+		// record an unknown-status run rather than dropping it (never "no run").
+		if v010TestCmd.MatchString(cmd) || dynamicTestHint.MatchString(cmd) {
+			return shellAnalysis{isTest: true, possibleOnly: true, possibleReason: "possible test run (shell wrapper nested deeper than 8)"}
+		}
 		return shellAnalysis{}
 	}
 	stripped, shellDocs := extractHeredocs(cmd)
@@ -623,7 +628,7 @@ func analyzeShellCommandDepth(cmd string, depth int) shellAnalysis {
 				errexitSet = true
 			}
 
-			unwrapped := unwrapCommand(sc.argv)
+			unwrapped := unwrapCommand(stripShellGroupWords(sc.argv))
 			if len(unwrapped) == 0 {
 				continue
 			}
@@ -797,6 +802,15 @@ func isNonRunFlag(args []string) bool {
 		}
 		if strings.HasPrefix(a, "--collect-only=") || strings.HasPrefix(a, "--list=") || strings.HasPrefix(a, "-list=") {
 			return true
+		}
+		switch strings.ToLower(a) {
+		case "--listtests", "--list-tests", "--collectonly", "--dry-run", "--dryrun", "--showconfig":
+			return true
+		}
+		for _, pre := range []string{"--listtests=", "--list-tests=", "--collectonly=", "--dry-run=", "--dryrun="} {
+			if strings.HasPrefix(strings.ToLower(a), pre) {
+				return true
+			}
 		}
 	}
 	return false
@@ -1292,4 +1306,32 @@ func isPossibleTestCommand(argv []string) (bool, string) {
 	}
 
 	return false, ""
+}
+
+// shellGroupWords are reserved words and grouping tokens that can precede the
+// command word of a segment, e.g. "{ pytest -q; }", "if x; then pytest; fi".
+var shellGroupWords = map[string]bool{
+	"{": true, "}": true, "if": true, "then": true, "else": true, "elif": true,
+	"fi": true, "do": true, "done": true, "while": true, "until": true, "!": true,
+}
+
+// stripShellGroupWords removes leading grouping/reserved words and trailing
+// "}" so the command word of the segment is examined for a test runner.
+func stripShellGroupWords(argv []string) []string {
+	for len(argv) > 0 && shellGroupWords[argv[0]] {
+		argv = argv[1:]
+	}
+	for len(argv) > 0 && argv[len(argv)-1] == "}" {
+		argv = argv[:len(argv)-1]
+	}
+	return argv
+}
+
+// v010TestCmd is the v0.1.0 runner regex, used for diagnostics (basis) and to
+// decide whether text nested past the depth cap names a test runner.
+var v010TestCmd = regexp.MustCompile(`(?i)(^|[\s;&|(/])(pytest|py\.test|python3? -m pytest|python3? -m unittest|go test|cargo test|npm (run )?test|pnpm (run )?test|yarn (run )?test|bun test|npx (jest|vitest|mocha)|jest|vitest|mocha|rspec|bundle exec rspec|mvn (test|verify)|gradlew? test|\./gradlew test|dotnet test|mix test|phpunit|make test)([\s;&|)]|$)`)
+
+// RecognisedByV010 reports whether v0.1.0's runner regex matches cmd.
+func RecognisedByV010(cmd string) bool {
+	return v010TestCmd.MatchString(cmd)
 }
