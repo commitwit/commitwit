@@ -117,8 +117,49 @@ type checkJSON struct {
 	SecretNotes    []check.SecretNote    `json:"secret_notes,omitempty"`
 }
 
-func printScrubbed(a analysis, s string) {
-	fmt.Print(a.scrub(s))
+// scrubFields applies output scrubbing only to collected/untrusted transcript
+// fields, never to fixed template text, enum values, or signed receipt bytes.
+func (a analysis) scrubFields(rep check.Report, sf []check.SecretFinding, sn []check.SecretNote) (check.Report, []check.SecretFinding, []check.SecretNote) {
+	outRep := rep
+	outRep.SessionID = a.scrub(rep.SessionID)
+	if len(rep.Runs) > 0 {
+		outRep.Runs = make([]check.Run, len(rep.Runs))
+		for i, r := range rep.Runs {
+			r.ToolUseID = a.scrub(r.ToolUseID)
+			r.Command = a.scrub(r.Command)
+			outRep.Runs[i] = r
+		}
+	}
+	if len(rep.Claims) > 0 {
+		outRep.Claims = make([]check.Claim, len(rep.Claims))
+		for i, c := range rep.Claims {
+			c.Text = a.scrub(c.Text)
+			outRep.Claims[i] = c
+		}
+	}
+	var outSF []check.SecretFinding
+	if len(sf) > 0 {
+		outSF = make([]check.SecretFinding, len(sf))
+		for i, f := range sf {
+			f.Location.Tool = a.scrub(f.Location.Tool)
+			if f.Location.Path != "" {
+				f.Location.Path = a.scrub(f.Location.Path)
+			}
+			outSF[i] = f
+		}
+	}
+	var outSN []check.SecretNote
+	if len(sn) > 0 {
+		outSN = make([]check.SecretNote, len(sn))
+		for i, n := range sn {
+			n.Location.Tool = a.scrub(n.Location.Tool)
+			if n.Location.Path != "" {
+				n.Location.Path = a.scrub(n.Location.Path)
+			}
+			outSN[i] = n
+		}
+	}
+	return outRep, outSF, outSN
 }
 
 func resolveSHA(flagSHA string) (string, error) {
@@ -162,6 +203,7 @@ func runCheck(args []string) int {
 			secretNotes[i].Location = secretNotes[i].Location.WithClearPath()
 		}
 	}
+	rep, secretFindings, secretNotes = a.scrubFields(rep, secretFindings, secretNotes)
 	var out bytes.Buffer
 	if *js {
 		enc := json.NewEncoder(&out)
@@ -186,7 +228,7 @@ func runCheck(args []string) int {
 			fmt.Fprintf(&out, "  [%s] rule %s: %s %s at %s\n", f.Check, f.Rule, f.SecretType, f.Placeholder, check.DescribeSecretLocation(f.Location))
 		}
 	}
-	printScrubbed(a, out.String())
+	fmt.Print(out.String())
 	if a.flagged() > 0 {
 		return 1
 	}
@@ -242,18 +284,18 @@ func runReceipt(args []string) int {
 		fmt.Fprintln(os.Stderr, "commitwit:", err)
 		return 1
 	}
+	if hits := receipt.ScanSecrets(string(envBytes)); len(hits) > 0 {
+		fmt.Fprintln(os.Stderr, "commitwit: refusing to emit receipt: it contains a secret value")
+		return 1
+	}
 	if *outPath != "" {
-		if a.scrub(string(envBytes)) != string(envBytes) {
-			fmt.Fprintln(os.Stderr, "commitwit: refusing to emit receipt: it contains a secret value")
-			return 1
-		}
 		if err := os.WriteFile(*outPath, append(envBytes, '\n'), 0o644); err != nil {
 			fmt.Fprintln(os.Stderr, "commitwit:", err)
 			return 2
 		}
 		return 0
 	}
-	fmt.Println(a.scrub(string(envBytes)))
+	fmt.Println(string(envBytes))
 	return 0
 }
 
@@ -373,7 +415,8 @@ func runCard(args []string) int {
 		}
 	}
 
-	md := a.scrub(card.RenderWithSecrets(rep, a.secrets.Findings, envBytes, a.secrets.Notes...))
+	cardRep, cardSecrets, cardNotes := a.scrubFields(rep, a.secrets.Findings, a.secrets.Notes)
+	md := card.RenderWithSecrets(cardRep, cardSecrets, envBytes, cardNotes...)
 	if !*post {
 		fmt.Print(md)
 		return 0

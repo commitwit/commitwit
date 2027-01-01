@@ -118,3 +118,65 @@ func TestExistingCheckJSONUnchangedShape(t *testing.T) {
 		t.Errorf("secret_findings should be omitted when empty:\n%s", out)
 	}
 }
+
+func TestSecretsScrubDoesNotCorruptTemplateTextOrRevealEnvValue(t *testing.T) {
+	tmp := t.TempDir()
+	key := filepath.Join(tmp, "key")
+	sha := "ad16cef14bb323fd7bc3a4e5d01d9bc94dcb502c"
+	transcript := filepath.Join(tmp, "session.jsonl")
+	synthToken := strings.Join([]string{"gh", "p_", strings.Repeat("z", 36)}, "")
+	lines := []string{
+		`{"type":"assistant","sessionId":"s1","message":{"role":"assistant","content":[{"type":"tool_use","id":"r1","name":"Read","input":{"file_path":"/app/.env"}}]}}`,
+		`{"type":"user","sessionId":"s1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"r1","content":"DB_PASS=pass\nOTHER=runs\n"}]}}`,
+		`{"type":"assistant","sessionId":"s1","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"TOKEN=` + synthToken + ` pytest -q"}}]}}`,
+		`{"type":"user","sessionId":"s1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"=== 3 passed in 0.1s ===\nExit code 0"}]}}`,
+		`{"type":"assistant","sessionId":"s1","message":{"role":"assistant","content":[{"type":"text","text":"All tests pass."}]}}`,
+	}
+	if err := os.WriteFile(transcript, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cardOut, errOut, code := capture(t, []string{"card", "--transcript", transcript, "--sha", sha, "--key", key, "--secrets"})
+	if code != 0 {
+		t.Fatalf("card exit %d: %s", code, errOut)
+	}
+	for _, want := range []string{"Test-pass claims: **1**", "Test runs: **1**", "| 1 | pass |"} {
+		if !strings.Contains(cardOut, want) {
+			t.Errorf("card corrupted fixed template text, missing %q:\n%s", want, cardOut)
+		}
+	}
+	if strings.Contains(cardOut, "<SECRET:redacted>") {
+		t.Errorf("card leaked/corrupted fixed text with <SECRET:redacted>:\n%s", cardOut)
+	}
+	if strings.Contains(cardOut, synthToken) {
+		t.Errorf("card leaked raw token")
+	}
+
+	cardFile := filepath.Join(tmp, "card.md")
+	if err := os.WriteFile(cardFile, []byte(cardOut), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vOut, vErr, vCode := capture(t, []string{"verify", "--receipt", cardFile, "--sha", sha})
+	if vCode != 0 {
+		t.Fatalf("verify on card failed (code %d): %s %s", vCode, vOut, vErr)
+	}
+
+	jsonOut, _, _ := capture(t, []string{"check", "--transcript", transcript, "--json", "--secrets"})
+	if !strings.Contains(jsonOut, `"status": "pass"`) {
+		t.Errorf("check --json corrupted status enum:\n%s", jsonOut)
+	}
+	if strings.Contains(jsonOut, synthToken) {
+		t.Errorf("check --json leaked raw token in command field:\n%s", jsonOut)
+	}
+
+	plainOut, _, _ := capture(t, []string{"check", "--transcript", transcript, "--secrets"})
+	if !strings.Contains(plainOut, "claims that tests pass: 1") {
+		t.Errorf("check plain text corrupted template:\n%s", plainOut)
+	}
+
+	recFile := filepath.Join(tmp, "receipt.json")
+	_, rErr, rCode := capture(t, []string{"receipt", "--transcript", transcript, "--sha", sha, "--key", key, "--out", recFile, "--secrets"})
+	if rCode != 0 {
+		t.Fatalf("receipt --out failed (code %d): %s", rCode, rErr)
+	}
+}
