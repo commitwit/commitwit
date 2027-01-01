@@ -72,4 +72,4 @@ jobs:
             echo "::notice::@commitwit/cli does not exist on npm yet; skipping automated publish. Complete the initial manual publish first, then configure npm trusted publishing for commitwit/commitwit (release.yml)."
             exit 0
           fi
-          npm publish dist/npm/package --provenance --access public
+          npm stage publish dist/npm/package --provenance --access public  # staged: Kareem approves on npmjs.com
