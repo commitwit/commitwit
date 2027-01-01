@@ -2,7 +2,6 @@ package check
 
 import (
 	"path/filepath"
-	"regexp"
 	"strings"
 )
 
@@ -76,10 +75,7 @@ func isInterveningPossibleRun(cmd string) bool {
 	return !isClearRunnerMention(cmd)
 }
 
-// broadRunnerMention matches a v0.1.0 runner, a known runner hint, or any word
-// containing "test" (e.g. "nox -s tests", "hatch run test-all").
+// broadRunnerMention matches v0.1.0's runner regex or a known runner hint.
 func broadRunnerMention(s string) bool {
-	return v010TestCmd.MatchString(s) || dynamicTestHint.MatchString(s) || broadTestWordRe.MatchString(s)
+	return v010TestCmd.MatchString(s) || dynamicTestHint.MatchString(s)
 }
-
-var broadTestWordRe = regexp.MustCompile(`(?i)(^|[^a-z])tests?([^a-z]|$)`)

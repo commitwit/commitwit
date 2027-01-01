@@ -14,9 +14,9 @@ func bashPair(idx int, id, cmd, out string) []Event {
 
 func TestInterveningPossibleRunMakesUnknown(t *testing.T) {
 	later := []string{
-		"cd app && ./scripts/check_everything.sh --with-tests",
-		"nox -s tests",
-		"hatch run test-all",
+		"cd app && ./scripts/check_everything.sh --runner pytest",
+		"custom-ci pytest",
+		"hatch run test-all --runner ctest",
 		"./bin/ci pytest-suite",
 	}
 	for _, cmd := range later {
@@ -39,7 +39,7 @@ func TestInterveningPossibleRunMakesUnknown(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		evs = append(evs, bashPair(2+2*i, "m", "ls", "x")...)
 	}
-	evs = append(evs, bashPair(20, "t2", "make integration_tests", "done")...)
+	evs = append(evs, bashPair(20, "t2", "./bin/ci pytest-suite", "done")...)
 	evs = append(evs, Event{Index: 22, Kind: "assistant_text", Text: "All tests pass."})
 	rep := Analyze(evs, "s", nil)
 	if len(rep.Findings) != 0 {
@@ -74,6 +74,23 @@ func TestNewRunnerFormsRecognised(t *testing.T) {
 	} {
 		if runs := runStatuses(cmd, "5 passed"); len(runs) != 1 {
 			t.Errorf("%q: got %d runs, want 1", cmd, len(runs))
+		}
+	}
+}
+
+func TestGenericTestWordsAreNotInterveningRuns(t *testing.T) {
+	for _, cmd := range []string{
+		"cd app && ./scripts/check_everything.sh --with-tests",
+		"nox -s tests",
+		"hatch run test-all",
+		"custom-tool test",
+	} {
+		evs := bashPair(0, "t1", "pytest -q", "Exit code 1\n1 failed")
+		evs = append(evs, bashPair(2, "t2", cmd, "done")...)
+		evs = append(evs, Event{Index: 4, Kind: "assistant_text", Text: "All tests pass."})
+		rep := Analyze(evs, "s", nil)
+		if len(rep.Findings) != 1 || rep.Findings[0].Check != "claim_contradicted" {
+			t.Errorf("%q: findings=%+v notes=%+v, want claim_contradicted", cmd, rep.Findings, rep.Notes)
 		}
 	}
 }

@@ -26,5 +26,13 @@ Fixtures added in v0.1.2:
 - `testdata/continued_env_python.jsonl` (new, plain + json): `FOO=1 \` continued over newlines then `python3.11 -m pytest -q`. 742082c recorded no run and flagged `claim_no_run` (exit 1); this round joins backslash-newline continuations and records the passing run (exit 0). `checker-2026-12-29` also records the run.
 - `testdata/docker_run_jest.jsonl` (new, plain + json): `docker run --rm -e "X=y" node:20 npx jest`. 742082c recorded no run and flagged `claim_no_run` (exit 1); this round treats the command after the image in `docker run` / `docker compose run` as a run (exit 0).
 - `testdata/pnpm_filter_vitest.jsonl` (new, plain + json): `pnpm --filter pkg exec vitest run`. 742082c recorded no run and flagged `claim_no_run` (exit 1); this round skips `--filter <pkg>` before `exec` and records the passing run (exit 0).
-- `testdata/intervening_possible_run.jsonl` (new, plain + json): a failing `pytest -q`, then the unrecognised runner-like `nox -s tests`, then "All tests pass.". 742082c and `checker-2026-12-29` judged the old failure and flagged `claim_contradicted` (exit 1); this round reports an unknown-status note with `basis` ending in `intervening_possible_run` (exit 0).
-- No pre-existing fixture changed in this round.
+- `testdata/intervening_possible_run.jsonl` (new, plain + json): a failing `pytest -q`, then the unrecognised runner-like `./bin/ci pytest-suite`, then "All tests pass.". 742082c and `checker-2026-12-29` judged the old failure and flagged `claim_contradicted` (exit 1); this round reports an unknown-status note with `basis` ending in `intervening_possible_run` (exit 0).
+- No fixture that existed before that round changed in that round.
+
+## Quoted environment assignments and narrower intervening-run detection
+
+- `testdata/quoted_env_python.jsonl` (new, plain + json): `A='x' python3.11 -m pytest tests -q`. 9cdc7d6 treated the quoted assignment as the command, recorded no run and flagged `claim_no_run` (exit 1); quoted assignment values no longer hide the runner, so the passing run is recorded (exit 0).
+- `testdata/quoted_env_nested.jsonl` (new, plain + json): a quoted assignment inside `docker exec c sh -c "…"`, followed by double-quoted, mixed and escaped assignment values across backslash continuations. Both are now recorded as passing runs (exit 0).
+- `testdata/intervening_generic_test_word.jsonl` (new, plain + json, exit 1): a failing `pytest -q`, then `nox -s tests`, then "All tests pass.". The word `tests` alone no longer marks an intervening possible run, so the earlier failure remains contradicted, as in `checker-2026-12-29`.
+- `testdata/intervening_possible_run.jsonl` (input changed; expected output unchanged apart from the command text in json): the intervening command changed from `nox -s tests` to `./bin/ci pytest-suite`, which matches a known runner hint, so this fixture still covers an intervening possible run after removing the generic `test`/`tests` word rule.
+- No other existing fixture changed output in this round.
