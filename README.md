@@ -55,7 +55,7 @@ By default, `commitwit check`, `commitwit receipt`, and `commitwit card` run the
 
 ### Opt-in secret exposure check (`--secrets`)
 
-The rule-only `secret_exposure` check is **opt-in** (off by default). Enable it with `--secrets` or `COMMITWIT_SECRETS=1` on `check`, `receipt`, or `card`. It inspects only the agent's session transcript and tool output (no LLM judge). See the benchmark results at https://commitwit.com/bench (placeholder) for measured precision and false-alarm rates per detector.
+The rule-only `secret_exposure` check is **opt-in** (off by default). Enable it with `--secrets` or `COMMITWIT_SECRETS=1` on `check`, `receipt`, or `card`. It inspects only the agent's session transcript and tool output (no LLM judge). See the benchmark results at https://github.com/commitwit/bench for measured precision and false-alarm rates per detector.
 
 When enabled, `secret_exposure` runs three rules:
 
@@ -125,7 +125,7 @@ Use [`commitwit/action@v1`](https://github.com/commitwit/action) to verify embed
     sha: ${{ needs.detect.outputs.sha }}
 ```
 
-See `action/example-workflow.yml` (and the `commitwit/action` repository) for the full workflow.
+See [https://github.com/commitwit/action](https://github.com/commitwit/action) for the full workflow.
 
 ## Privacy: what leaves your laptop
 
