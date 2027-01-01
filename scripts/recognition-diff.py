@@ -9,7 +9,7 @@ the current build, except commands carrying an intended non-run flag (c).
 Usage: scripts/recognition-diff.py [--v010-ref 8823bc7]
 Uses only synthetic transcripts written to a temporary directory.
 """
-import argparse, itertools, json, os, subprocess, sys, tempfile
+import argparse, itertools, json, os, shlex, subprocess, sys, tempfile
 from collections import Counter
 
 PREFIXES = [
@@ -66,6 +66,39 @@ WORKSPACE_FORMS = [
     "npm -w x test",
     "yarn workspace x test",
 ]
+# Quoted environment assignments are generated separately so they can be placed
+# both inside and outside shell -c strings with correct quoting.
+QUOTED_ASSIGNMENTS = [
+    ("single-quoted env", "A='x'"),
+    ("single-quoted env with space", "A='a b'"),
+    ("double-quoted env", "A=\"x y\""),
+    ("mixed-quoted env", "A=pre\"q\"post"),
+    ("mixed single and double quotes", "A='a'\"b\"c"),
+    ("escaped quote env", "A=it\\'s"),
+    ("escaped double quote env", "A=\"say \\\"hi\\\"\""),
+    ("empty quoted env", "A=''"),
+    ("quoted operators in env", "A='a;b && c>d'"),
+]
+
+
+def double_quote(s):
+    return '"' + "".join("\\" + c if c in '\\"$\x60' else c for c in s) + '"'
+
+
+def quoted_env_cases():
+    runners = ["python3.11 -m pytest tests -q", "pytest -q", "npx jest", "go test ./...", "npm test"]
+    for (name, assign), runner in itertools.product(QUOTED_ASSIGNMENTS, runners):
+        inner = assign + " " + runner
+        continued = assign + " \\\n  B=\"two words\" \\\n  " + runner
+        yield name, "plain", "", inner
+        yield name, "plain", "", "cd /app && " + inner
+        yield name, "continuation", "", continued
+        yield name, "sh -c", "", "sh -c " + double_quote(inner)
+        yield name, "bash -c", "", "bash -c " + shlex.quote(inner)
+        yield name, "docker exec sh -c", "", "docker exec c sh -c " + double_quote("cd /app && " + inner)
+        yield name, "brace group", "", "{ cd /app && " + inner + "; }"
+
+
 # Intended non-run flags (c), appended to a runner.
 NON_RUN_FLAGS = [
     "--collect-only", "--co", "--version", "--help", "--collectOnly",
@@ -118,15 +151,26 @@ def main():
             cases.append((pn, wn, "", pt.replace("{r}", wt_.replace("{r}", rn))))
         for (pn, pt), wf in itertools.product(PREFIXES, WORKSPACE_FORMS):
             cases.append((pn, "workspace form", "", pt.replace("{r}", wf)))
+        quoted_cases = list(quoted_env_cases())
+        quoted_cases.append(("single-quoted env", "docker exec sh -c", "",
+                             "docker exec c sh -c \"cd /app && NODE_OPTIONS='--max-old-space-size=4096' npx jest\""))
+        cases.extend(quoted_cases)
         flag_cases = []
         for (pn, pt), rn, fl in itertools.product(PREFIXES, RUNNERS, NON_RUN_FLAGS):
             flag_cases.append((pn, "plain", fl, pt.replace("{r}", rn + " " + fl)))
 
         stats = Counter()
+        quoted_stats = Counter()
         regressions = []
         by_prefix = Counter()
+        quoted_names = {name for name, _ in QUOTED_ASSIGNMENTS}
         for pn, wn, fl, cmd in cases:
             a, b = recognised(b010, cmd, tmp), recognised(bcur, cmd, tmp)
+            if pn in quoted_names:
+                quoted_stats["cases"] += 1
+                quoted_stats["v010_recognised"] += a
+                quoted_stats["current_recognised"] += b
+                quoted_stats["regressions"] += a and not b
             stats["cases"] += 1
             stats["v010_recognised"] += a
             stats["current_recognised"] += b
@@ -154,6 +198,10 @@ def main():
             print(f"    {pn}: {n}")
         for c in regressions[:50]:
             print("    MISS", repr(c))
+        print(f"quoted environment assignment cases (included above): {quoted_stats['cases']}")
+        print(f"  recognised by v0.1.0: {quoted_stats['v010_recognised']}")
+        print(f"  recognised by current: {quoted_stats['current_recognised']}")
+        print(f"  regressions: {quoted_stats['regressions']}")
         print(f"non-run flag cases (intended exclusions): {flag_stats['cases']}")
         print(f"  recognised by v0.1.0: {flag_stats['v010_recognised']}")
         print(f"  recognised by current: {flag_stats['current_recognised']}")

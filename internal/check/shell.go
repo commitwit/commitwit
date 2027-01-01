@@ -22,9 +22,10 @@ const (
 )
 
 type shellTok struct {
-	kind   shellTokKind
-	val    string
-	quoted bool
+	kind       shellTokKind
+	val        string
+	quoted     bool
+	assignment bool // leading NAME=, where both the name and = are unquoted
 }
 
 type simpleCmd struct {
@@ -375,15 +376,17 @@ func tokenizeShell(cmd string) []shellTok {
 		// Read a word (or fd-prefixed redirection like 2>&1, 2>, 1>>).
 		var sb strings.Builder
 		quoted := false
+		assignment := false
+		seenEquals := false
 		start := i
 		for i < n {
 			ch := cmd[i]
 			if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == ';' || ch == '&' || ch == '|' || ch == '(' || ch == ')' {
 				break
 			}
-			if (ch == '>' || ch == '<') && !quoted {
+			if ch == '>' || ch == '<' {
 				prefix := cmd[start:i]
-				if len(prefix) > 0 && isAllDigits(prefix) {
+				if !quoted && len(prefix) > 0 && isAllDigits(prefix) {
 					sb.WriteByte(ch)
 					i++
 					if i < n && cmd[i] == ch {
@@ -457,6 +460,12 @@ func tokenizeShell(cmd string) []shellTok {
 				i++
 				continue
 			}
+			if ch == '=' && !seenEquals {
+				seenEquals = true
+				// Only the name and its '=' must be unquoted. The value may mix
+				// plain text, single quotes, double quotes and escaped characters.
+				assignment = !quoted && envAssignRe.MatchString(sb.String()+"=")
+			}
 			sb.WriteByte(ch)
 			i++
 		}
@@ -464,7 +473,7 @@ func tokenizeShell(cmd string) []shellTok {
 			// A bare backslash-newline produced no word.
 			continue
 		}
-		toks = append(toks, shellTok{kind: tokWord, val: sb.String(), quoted: quoted})
+		toks = append(toks, shellTok{kind: tokWord, val: sb.String(), quoted: quoted, assignment: assignment})
 	nextTok:
 	}
 	return toks
@@ -512,10 +521,16 @@ func parsePipelines(toks []shellTok) []pipelineItem {
 			}
 		case tokWord:
 			if !inArgs {
-				if !t.quoted && (t.val == "!" || envAssignRe.MatchString(t.val)) {
+				if t.assignment || (!t.quoted && t.val == "!") {
 					continue
 				}
-				inArgs = true
+				// A command prefix (assignments, "!") may follow a reserved word
+				// that starts a compound command, e.g. "{ A='x' pytest; }".
+				startsGroup := !t.quoted && (t.val == "{" || t.val == "then" || t.val == "else" ||
+					t.val == "elif" || t.val == "if" || t.val == "do" || t.val == "while" || t.val == "until")
+				if !startsGroup {
+					inArgs = true
+				}
 			}
 			curCmd.argv = append(curCmd.argv, t.val)
 		case tokPipe:

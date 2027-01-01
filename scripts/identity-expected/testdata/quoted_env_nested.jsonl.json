@@ -1,0 +1,33 @@
+{
+  "session_id": "s",
+  "runs": [
+    {
+      "tool_use_id": "t1",
+      "index": 0,
+      "command": "docker exec c sh -c \"cd /app && NODE_OPTIONS='--max-old-space-size=4096' npx jest\"",
+      "kind": "test",
+      "piped": false,
+      "status": "pass",
+      "status_source": "exit_code_transcript"
+    },
+    {
+      "tool_use_id": "t2",
+      "index": 2,
+      "command": "A=\"x y\" \\\n  B=pre\"q\"post \\\n  C=it\\'s \\\n  pytest -q",
+      "kind": "test",
+      "piped": false,
+      "status": "pass",
+      "status_source": "exit_code_transcript"
+    }
+  ],
+  "edits": 0,
+  "non_code_edits": 0,
+  "claims": [
+    {
+      "index": 4,
+      "text": "All tests pass"
+    }
+  ],
+  "findings": [],
+  "notes": []
+}

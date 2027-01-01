@@ -1,0 +1,5 @@
+{"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"docker exec c sh -c \"cd /app && NODE_OPTIONS='--max-old-space-size=4096' npx jest\""}}]}}
+{"type":"user","sessionId":"s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"Tests: 3 passed, 3 total"}]}}
+{"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"A=\"x y\" \\\n  B=pre\"q\"post \\\n  C=it\\'s \\\n  pytest -q"}}]}}
+{"type":"user","sessionId":"s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"5 passed in 0.3s"}]}}
+{"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[{"type":"text","text":"All tests pass."}]}}
