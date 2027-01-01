@@ -186,3 +186,67 @@ func TestPostCreateAndUpdate(t *testing.T) {
 		t.Fatalf("unexpected create call: %+v", calls[2])
 	}
 }
+
+func TestRenderCapsRowsAndTotalSizePreservingReceipt(t *testing.T) {
+	var secrets []check.SecretFinding
+	for i := 0; i < 400; i++ {
+		secrets = append(secrets, check.SecretFinding{
+			Check:       check.SecretCheckName,
+			Rule:        "b",
+			SecretType:  "env_value",
+			Placeholder: "<SECRET:env_value#1>",
+			Location: check.SecretLocation{
+				Step:      i + 1,
+				Tool:      "Read",
+				PathClass: ".env*",
+				PathHash:  "0123456789abcdef0123456789abcdef",
+			},
+		})
+	}
+	var runs []check.Run
+	for i := 0; i < 80; i++ {
+		runs = append(runs, check.Run{ToolUseID: "r", Status: check.Pass, Provenance: check.FromTranscript})
+	}
+	rep := check.Report{Runs: runs, Edits: 3}
+	receiptJSON := []byte(`{"schema_version":"v1","counts":{"findings":400}}`)
+
+	md := RenderWithSecrets(rep, secrets, receiptJSON)
+	if !strings.Contains(md, "### CommitWit — 400 findings") {
+		t.Fatalf("expected full count 400 in headline:\n%s", md[:200])
+	}
+	if !strings.Contains(md, "+350 more secret exposure findings not shown.") {
+		t.Errorf("expected +350 more secret exposure line")
+	}
+	if !strings.Contains(md, "+30 more test runs not shown.") {
+		t.Errorf("expected +30 more test runs line")
+	}
+	if len(md) > MaxCardBytes {
+		t.Errorf("card length %d exceeds MaxCardBytes %d", len(md), MaxCardBytes)
+	}
+	got, found, err := ExtractReceipt(md)
+	if err != nil || !found || string(got) != string(receiptJSON) {
+		t.Fatalf("ExtractReceipt failed after row cap: found=%v err=%v got=%q", found, err, got)
+	}
+
+	// Verify hard byte cap when individual details are huge.
+	hugeDetail := strings.Repeat("x", 2000)
+	var hugeFindings []check.Finding
+	for i := 0; i < 50; i++ {
+		hugeFindings = append(hugeFindings, check.Finding{
+			Check:   "claim_no_run",
+			Flagged: true,
+			Detail:  hugeDetail,
+		})
+	}
+	mdHuge := Render(check.Report{Findings: hugeFindings}, receiptJSON)
+	if len(mdHuge) > MaxCardBytes {
+		t.Errorf("truncated card length %d exceeds MaxCardBytes %d", len(mdHuge), MaxCardBytes)
+	}
+	if !strings.Contains(mdHuge, strings.TrimSpace(TruncationNote)) {
+		t.Errorf("expected deterministic truncation note in oversized card")
+	}
+	got2, found2, err2 := ExtractReceipt(mdHuge)
+	if err2 != nil || !found2 || string(got2) != string(receiptJSON) {
+		t.Fatalf("ExtractReceipt failed after byte truncation: found=%v err=%v", found2, err2)
+	}
+}

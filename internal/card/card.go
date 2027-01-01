@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/commitwit/commitwit/internal/check"
 	"github.com/commitwit/commitwit/internal/receipt"
@@ -18,6 +19,12 @@ const (
 	ReceiptPrefix   = "<!-- commitwit-receipt:v1 "
 	ReceiptSuffix   = " -->"
 	StalePassDetail = "files edited after the last passing run"
+	// MaxSectionRows caps the number of rows rendered per card section.
+	MaxSectionRows = 50
+	// MaxCardBytes caps the total rendered card size well under GitHub's
+	// 65,536-byte comment limit while preserving the embedded signed receipt.
+	MaxCardBytes   = 60000
+	TruncationNote = "\n\n_Card truncated to stay within GitHub's comment size limit; full counts are in the signed receipt._\n"
 )
 
 // Render formats a Markdown PR risk card with headline counts, findings with
@@ -53,7 +60,11 @@ func RenderWithSecrets(rep check.Report, secrets []check.SecretFinding, receiptJ
 
 	if len(rep.Findings) > 0 {
 		b.WriteString("\n#### Findings\n\n")
-		for _, f := range rep.Findings {
+		shown := rep.Findings
+		if len(shown) > MaxSectionRows {
+			shown = shown[:MaxSectionRows]
+		}
+		for _, f := range shown {
 			prov := provenanceForFinding(f, runsByID)
 			detail := f.Detail
 			if f.Check == "stale_pass" {
@@ -62,13 +73,20 @@ func RenderWithSecrets(rep check.Report, secrets []check.SecretFinding, receiptJ
 			detail = receipt.RedactSecrets(detail)
 			fmt.Fprintf(&b, "- **%s** (_%s_): %s\n", f.Check, prov, detail)
 		}
+		if extra := len(rep.Findings) - len(shown); extra > 0 {
+			fmt.Fprintf(&b, "- _… +%d more findings not shown._\n", extra)
+		}
 	}
 
 	if len(secrets) > 0 {
 		b.WriteString("\n#### Secret exposure\n\n")
 		b.WriteString("| Rule | Secret type | Placeholder | Step | Tool | Location |\n")
 		b.WriteString("|---|---|---|---|---|---|\n")
-		for _, f := range secrets {
+		shown := secrets
+		if len(shown) > MaxSectionRows {
+			shown = shown[:MaxSectionRows]
+		}
+		for _, f := range shown {
 			loc := ""
 			// Cards are posted publicly: never render a clear-text file path.
 			if f.Location.PathClass != "" {
@@ -78,7 +96,11 @@ func RenderWithSecrets(rep check.Report, secrets []check.SecretFinding, receiptJ
 				if loc != "" {
 					loc += " "
 				}
-				loc += "path sha256 `" + f.Location.PathHash[:12] + "`"
+				h := f.Location.PathHash
+				if len(h) > 12 {
+					h = h[:12]
+				}
+				loc += "path sha256 `" + h + "`"
 			}
 			ph := f.Placeholder
 			if ph == "" {
@@ -88,6 +110,9 @@ func RenderWithSecrets(rep check.Report, secrets []check.SecretFinding, receiptJ
 				receipt.RedactSecrets(f.Rule), receipt.RedactSecrets(f.SecretType), receipt.RedactSecrets(ph),
 				f.Location.Step, receipt.RedactSecrets(f.Location.Tool), loc)
 		}
+		if extra := len(secrets) - len(shown); extra > 0 {
+			fmt.Fprintf(&b, "\n_… +%d more secret exposure findings not shown._\n", extra)
+		}
 	}
 
 	if len(rep.Notes) > 0 || len(secretNotes) > 0 {
@@ -95,10 +120,17 @@ func RenderWithSecrets(rep check.Report, secrets []check.SecretFinding, receiptJ
 		if len(rep.Notes) > 0 {
 			b.WriteString("_Unknown test run statuses are reported as notes and are never counted as findings._\n\n")
 		}
-		for _, n := range rep.Notes {
+		shownNotes := rep.Notes
+		if len(shownNotes) > MaxSectionRows {
+			shownNotes = shownNotes[:MaxSectionRows]
+		}
+		for _, n := range shownNotes {
 			prov := provenanceForFinding(n, runsByID)
 			detail := receipt.RedactSecrets(n.Detail)
 			fmt.Fprintf(&b, "- **%s** (_%s_): %s\n", n.Check, prov, detail)
+		}
+		if extra := len(rep.Notes) - len(shownNotes); extra > 0 {
+			fmt.Fprintf(&b, "- _… +%d more notes not shown._\n", extra)
 		}
 		if len(secretNotes) > 0 {
 			if len(rep.Notes) > 0 {
@@ -106,7 +138,11 @@ func RenderWithSecrets(rep check.Report, secrets []check.SecretFinding, receiptJ
 			}
 			b.WriteString("_Reads of secret paths are reported as notes because it is unknown whether the read was needed. They are never counted as findings._\n\n")
 		}
-		for _, n := range secretNotes {
+		shownSecretNotes := secretNotes
+		if len(shownSecretNotes) > MaxSectionRows {
+			shownSecretNotes = shownSecretNotes[:MaxSectionRows]
+		}
+		for _, n := range shownSecretNotes {
 			h := n.Location.PathHash
 			if len(h) > 12 {
 				h = h[:12]
@@ -114,27 +150,65 @@ func RenderWithSecrets(rep check.Report, secrets []check.SecretFinding, receiptJ
 			fmt.Fprintf(&b, "- **secret_exposure** (_unknown_): rule a: read of a secret path at step %d, tool %s: %s%s%s path sha256 %s%s%s\n",
 				n.Location.Step, receipt.RedactSecrets(n.Location.Tool), "`", receipt.RedactSecrets(n.Location.PathClass), "`", "`", h, "`")
 		}
+		if extra := len(secretNotes) - len(shownSecretNotes); extra > 0 {
+			fmt.Fprintf(&b, "- _… +%d more secret-path notes not shown._\n", extra)
+		}
 	}
 
 	if len(rep.Runs) > 0 {
 		fmt.Fprintf(&b, "\n<details>\n<summary>Test runs (%d)</summary>\n\n", len(rep.Runs))
 		b.WriteString("| # | Status | Status source | Piped |\n")
 		b.WriteString("|---|--------|---------------|-------|\n")
-		for i, r := range rep.Runs {
+		shownRuns := rep.Runs
+		if len(shownRuns) > MaxSectionRows {
+			shownRuns = shownRuns[:MaxSectionRows]
+		}
+		for i, r := range shownRuns {
 			piped := "no"
 			if r.Piped {
 				piped = "yes"
 			}
 			fmt.Fprintf(&b, "| %d | %s | %s | %s |\n", i+1, r.Status, receipt.ProvenanceLabel(r.Provenance), piped)
 		}
+		if extra := len(rep.Runs) - len(shownRuns); extra > 0 {
+			fmt.Fprintf(&b, "\n_… +%d more test runs not shown._\n", extra)
+		}
 		b.WriteString("\n</details>\n")
 	}
 
+	receiptBlock := ""
 	if len(receiptJSON) > 0 {
 		b64 := base64.StdEncoding.EncodeToString(receiptJSON)
-		fmt.Fprintf(&b, "\n%s%s%s\n", ReceiptPrefix, b64, ReceiptSuffix)
+		receiptBlock = fmt.Sprintf("\n%s%s%s\n", ReceiptPrefix, b64, ReceiptSuffix)
 	}
-	return b.String()
+
+	return capCardSize(b.String(), receiptBlock, MaxCardBytes)
+}
+
+func capCardSize(body, receiptBlock string, limit int) string {
+	if len(body)+len(receiptBlock) <= limit {
+		return body + receiptBlock
+	}
+	closeTag := "\n</details>"
+	budget := limit - len(receiptBlock) - len(TruncationNote) - len(closeTag)
+	if budget < 0 {
+		budget = 0
+	}
+	cut := budget
+	if cut > len(body) {
+		cut = len(body)
+	}
+	for cut > 0 && !utf8.RuneStart(body[cut]) {
+		cut--
+	}
+	trimmed := body[:cut]
+	if nl := strings.LastIndexByte(trimmed, '\n'); nl > 0 {
+		trimmed = trimmed[:nl]
+	}
+	if strings.Count(trimmed, "<details>") > strings.Count(trimmed, "</details>") {
+		trimmed += closeTag
+	}
+	return trimmed + TruncationNote + receiptBlock
 }
 
 func provenanceForFinding(f check.Finding, runsByID map[string]check.Run) string {
@@ -195,8 +269,9 @@ type PostResult struct {
 }
 
 // Post publishes the Markdown card to GitHub PR pr using the developer's local
-// gh CLI. If an existing CommitWit comment is present, it is updated in place
-// via gh api; otherwise a new comment is created via gh pr comment.
+// gh CLI. If an existing CommitWit comment authored by the authenticated caller
+// is present, it is updated in place via gh api; otherwise a new comment is
+// created via gh pr comment.
 func Post(pr int, repo string, body string, run CmdRunner) (PostResult, error) {
 	if pr <= 0 {
 		return PostResult{}, fmt.Errorf("invalid PR number %d", pr)
