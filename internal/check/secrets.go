@@ -89,12 +89,52 @@ type SecretNote struct {
 	Location   SecretLocation `json:"location"`
 }
 
+type collectedSecret struct {
+	value    string
+	category string
+}
+
 // SecretReport is the result of the secret_exposure check.
 type SecretReport struct {
 	Findings []SecretFinding
 	Notes    []SecretNote
 	// values holds every raw secret seen, for output scrubbing only.
-	values []string
+	values    []string
+	collected []collectedSecret
+}
+
+func (sr *SecretReport) addCollected(val, category string) {
+	sr.values = append(sr.values, val)
+	sr.collected = append(sr.collected, collectedSecret{value: val, category: category})
+}
+
+// ExcludeValues removes any collected values matching vals (e.g. CommitWit's
+// own public key) so they are never treated as secrets during scrubbing or the
+// final output scan.
+func (sr *SecretReport) ExcludeValues(vals ...string) {
+	if len(vals) == 0 || (len(sr.values) == 0 && len(sr.collected) == 0) {
+		return
+	}
+	drop := make(map[string]bool, len(vals))
+	for _, v := range vals {
+		if v != "" {
+			drop[v] = true
+		}
+	}
+	keptVals := sr.values[:0]
+	for _, v := range sr.values {
+		if !drop[v] {
+			keptVals = append(keptVals, v)
+		}
+	}
+	sr.values = keptVals
+	keptCol := sr.collected[:0]
+	for _, c := range sr.collected {
+		if !drop[c.value] {
+			keptCol = append(keptCol, c)
+		}
+	}
+	sr.collected = keptCol
 }
 
 var (
@@ -102,8 +142,11 @@ var (
 	segSplit   = regexp.MustCompile(`\s*(?:\|\||&&|[;|\n])\s*`)
 	gitCommit  = regexp.MustCompile(`\bgit\b[^;&|\n]*\bcommit\b`)
 	msgFlag    = regexp.MustCompile(`(?:^|\s)(?:-m|--message(?:=|\s)|-[a-zA-Z]*m)\s*("(?:[^"\\]|\\.)*"|'[^']*'|\S+)`)
-	envBase    = regexp.MustCompile(`^\.env(?:\..+)?$`)
-	envExample = regexp.MustCompile(`^\.env\.(?:example|sample|template)(?:\..+)?$`)
+	envBase          = regexp.MustCompile(`^\.env(?:\..+)?$`)
+	envExample       = regexp.MustCompile(`^\.env\.(?:example|sample|template)(?:\..+)?$`)
+	receiptMarkerRe  = regexp.MustCompile(`<!--\s*commitwit-receipt:v1\s+[A-Za-z0-9+/=\s]+\s*-->`)
+	pemPublicKeyRe   = regexp.MustCompile(`(?s)-----BEGIN PUBLIC KEY-----.*?-----END PUBLIC KEY-----`)
+	receiptPubKeyRe  = regexp.MustCompile(`(?i)"?public_key"?\s*[:=]\s*["']?[A-Za-z0-9+/=_-]{32,}["']?`)
 )
 
 func baseName(p string) string {
@@ -151,6 +194,23 @@ func SecretPathKind(p string) string {
 
 func isExampleEnv(p string) bool {
 	return envExample.MatchString(baseName(p))
+}
+
+func isCommitWitPublicKeyPath(p string) bool {
+	norm := strings.ToLower(strings.ReplaceAll(p, "\\", "/"))
+	return strings.HasSuffix(norm, "/.commitwit/key.pub") ||
+		norm == ".commitwit/key.pub" ||
+		strings.HasSuffix(norm, "/commitwit.pub") ||
+		norm == "commitwit.pub"
+}
+
+// stripCommitWitPublicArtifacts removes CommitWit's own public key material
+// and embedded card receipt markers so they are never collected as secrets.
+func stripCommitWitPublicArtifacts(text string) string {
+	text = receiptMarkerRe.ReplaceAllString(text, " ")
+	text = pemPublicKeyRe.ReplaceAllString(text, " ")
+	text = receiptPubKeyRe.ReplaceAllString(text, " ")
+	return text
 }
 
 // fixturePath reports paths under tests/fixtures/ or testdata/.
@@ -353,21 +413,32 @@ func ScanSecrets(evs []Event, rd *redact.Redactor) SecretReport {
 		rep.Findings = append(rep.Findings, f)
 	}
 
+	secretCategory := func(secretType string, envFile bool, tool string) string {
+		if envFile {
+			return "collected value from .env"
+		}
+		if tool != "" {
+			return "collected " + secretType + " from " + tool
+		}
+		return "collected " + secretType
+	}
+
 	// scan checks text for secrets and records rule findings.
 	scan := func(text, filePath string, envFile bool, step int, tool string, written bool) {
 		if text == "" {
 			return
 		}
-		if isExampleEnv(filePath) {
+		if isExampleEnv(filePath) || isCommitWitPublicKeyPath(filePath) {
 			return
 		}
+		text = stripCommitWitPublicArtifacts(text)
 		// Keep scrubbing as conservative as before, independently of findings.
 		for _, m := range redact.Find(text, envFile) {
-			rep.values = append(rep.values, m.Value)
+			rep.addCollected(m.Value, secretCategory(m.Type, envFile, tool))
 		}
 		ms := redact.FindExposure(text, envFile)
 		for _, m := range ms {
-			rep.values = append(rep.values, m.Value)
+			rep.addCollected(m.Value, secretCategory(m.Type, envFile, tool))
 			if fixturePath(filePath) && redact.Allowed(m.Value) {
 				continue
 			}
@@ -408,19 +479,21 @@ func ScanSecrets(evs []Event, rd *redact.Redactor) SecretReport {
 			// Rule (c): git commit messages.
 			if e.ToolName == "Bash" {
 				for _, msg := range commitMessages(e.Command) {
-					for _, m := range redact.Find(msg, false) {
-						rep.values = append(rep.values, m.Value)
+					cleanMsg := stripCommitWitPublicArtifacts(msg)
+					for _, m := range redact.Find(cleanMsg, false) {
+						rep.addCollected(m.Value, "collected "+m.Type+" from git commit message")
 					}
-					for _, m := range redact.FindExposure(msg, false) {
-						rep.values = append(rep.values, m.Value)
+					for _, m := range redact.FindExposure(cleanMsg, false) {
+						rep.addCollected(m.Value, "collected "+m.Type+" from git commit message")
 						add(SecretFinding{Rule: "c", SecretType: m.Type, Placeholder: rd.Placeholder(m.Type, m.Value), Location: SecretLocation{Step: e.Index, Tool: "Bash"}})
 					}
 				}
 			}
 		case "assistant_text", "user_text":
 			// Not a finding source, but claims are printed: remember values for scrubbing.
-			for _, m := range redact.Find(e.Text, false) {
-				rep.values = append(rep.values, m.Value)
+			cleanText := stripCommitWitPublicArtifacts(e.Text)
+			for _, m := range redact.Find(cleanText, false) {
+				rep.addCollected(m.Value, "collected "+m.Type+" from transcript text")
 			}
 		case "tool_result":
 			u := uses[e.ToolID]

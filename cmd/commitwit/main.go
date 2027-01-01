@@ -4,6 +4,7 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -279,7 +280,7 @@ func runCheck(args []string) int {
 			fmt.Fprintf(&out, "  [%s] rule %s: %s %s at %s\n", f.Check, f.Rule, f.SecretType, f.Placeholder, check.DescribeSecretLocation(f.Location))
 		}
 	}
-	if a.blockUnsafeOutput(out.String()) {
+	if a.blockUnsafeOutputKind("check", out.String()) {
 		return 2
 	}
 	fmt.Print(out.String())
@@ -333,12 +334,13 @@ func runReceipt(args []string) int {
 		fmt.Fprintln(os.Stderr, "commitwit:", err)
 		return 2
 	}
+	a.secrets.ExcludeValues(base64.StdEncoding.EncodeToString(pub))
 	_, envBytes, err := receipt.Sign(payload, pub, priv)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "commitwit:", err)
 		return 1
 	}
-	if a.blockUnsafeOutput(string(envBytes)) {
+	if a.blockUnsafeOutputKind("receipt", string(envBytes)) {
 		return 2
 	}
 	if hits := receipt.ScanSecrets(string(envBytes)); len(hits) > 0 {
@@ -471,6 +473,7 @@ func runCard(args []string) int {
 			fmt.Fprintln(os.Stderr, "commitwit:", err)
 			return 2
 		}
+		a.secrets.ExcludeValues(base64.StdEncoding.EncodeToString(pub))
 		_, envBytes, err = receipt.Sign(payload, pub, priv)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "commitwit:", err)
@@ -481,7 +484,7 @@ func runCard(args []string) int {
 	cardRep, cardSecrets, cardNotes := a.scrubFields(rep, a.secrets.Findings, a.secrets.Notes)
 	md := card.RenderWithSecrets(cardRep, cardSecrets, envBytes, cardNotes...)
 	// Cards embed the receipt as base64, so also scan the receipt bytes themselves.
-	if a.blockUnsafeOutput(md, string(envBytes)) {
+	if a.blockUnsafeOutputKind("card", md, string(envBytes)) {
 		return 2
 	}
 	if err := card.CheckSize(md); err != nil {

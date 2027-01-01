@@ -17,7 +17,7 @@ func (a analysis) validateSuppliedReceipt(raw []byte, keyPath, sha string) error
 	reject := func(why string) error {
 		return fmt.Errorf("refusing supplied receipt: %s", why)
 	}
-	if a.blockUnsafeOutput(string(raw)) {
+	if a.blockUnsafeOutputKind("receipt", string(raw)) {
 		return errSuppliedAlreadyReported
 	}
 	if hits := receipt.ScanSecrets(string(raw)); len(hits) > 0 {

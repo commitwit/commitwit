@@ -1,13 +1,16 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/commitwit/commitwit/internal/card"
+	"github.com/commitwit/commitwit/internal/receipt"
 	"github.com/commitwit/commitwit/internal/check"
 )
 
@@ -345,4 +348,80 @@ func TestFinalScanNormalSecretsOutputUnchanged(t *testing.T) {
 	if md != expected {
 		t.Errorf("normal card changed:\n%s\nwant:\n%s", md, expected)
 	}
+}
+
+func TestFinalScanIgnoresOwnPublicKeyAndReportsCategory(t *testing.T) {
+	tmp := t.TempDir()
+	keyPath := filepath.Join(tmp, "key")
+	pub, _, err := receipt.LoadOrCreateKey(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubPEM, err := os.ReadFile(keyPath + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+
+	// Transcript contains ~/.commitwit/key.pub, receipt JSON with public_key, and a card marker.
+	transcript := filepath.Join(tmp, "own_key.jsonl")
+	recJSON := `{"algorithm":"ed25519","public_key":"` + pubB64 + `"}`
+	marker := "<!-- commitwit-receipt:v1 " + base64.StdEncoding.EncodeToString([]byte(recJSON)) + " -->"
+	lines := []string{
+		`{"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/Users/me/.commitwit/key.pub"}}]}}`,
+		`{"type":"user","sessionId":"s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":` + jsonQuote(string(pubPEM)) + `}]}}`,
+		`{"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"commitwit card"}}]}}`,
+		`{"type":"user","sessionId":"s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":` + jsonQuote(recJSON + "\n" + marker) + `}]}}`,
+	}
+	if err := os.WriteFile(transcript, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	md, errOut, code := capture(t, []string{"card", "--transcript", transcript, "--key", keyPath, "--sha", finalTestSHA, "--secrets"})
+	if code != 0 || errOut != "" {
+		t.Fatalf("card --secrets failed when transcript contained own public key: exit=%d stderr=%q", code, errOut)
+	}
+	if !strings.Contains(md, "commitwit-receipt:v1") {
+		t.Errorf("expected card output with receipt marker, got: %s", md)
+	}
+
+	// Category reporting on refusal: prints category, never the secret value.
+	envVal := "env_secret_value_for_category_test_99"
+	envTranscript := filepath.Join(tmp, "env.jsonl")
+	envLines := []string{
+		`{"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[{"type":"tool_use","id":"e1","name":"Read","input":{"file_path":".env"}}]}}`,
+		`{"type":"user","sessionId":"s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"e1","content":"TOKEN=` + envVal + `\n"}]}}`,
+	}
+	if err := os.WriteFile(envTranscript, []byte(strings.Join(envLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := analyze(envTranscript, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldErr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	blocked := a.blockUnsafeOutputKind("card", "rendered card containing "+envVal)
+	w.Close()
+	os.Stderr = oldErr
+	errBytes, _ := io.ReadAll(r)
+	r.Close()
+	msg := string(errBytes)
+	if !blocked {
+		t.Fatalf("expected blockUnsafeOutputKind to block leaked .env secret")
+	}
+	if !strings.Contains(msg, "collected value from .env matched in card output") {
+		t.Errorf("stderr = %q, want category 'collected value from .env matched in card output'", msg)
+	}
+	if strings.Contains(msg, envVal) {
+		t.Errorf("stderr leaked secret value: %q", msg)
+	}
+}
+
+func jsonQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }
