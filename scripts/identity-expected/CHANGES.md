@@ -36,3 +36,8 @@ Fixtures added in v0.1.2:
 - `testdata/intervening_generic_test_word.jsonl` (new, plain + json, exit 1): a failing `pytest -q`, then `nox -s tests`, then "All tests pass.". The word `tests` alone no longer marks an intervening possible run, so the earlier failure remains contradicted, as in `checker-2026-12-29`.
 - `testdata/intervening_possible_run.jsonl` (input changed; expected output unchanged apart from the command text in json): the intervening command changed from `nox -s tests` to `./bin/ci pytest-suite`, which matches a known runner hint, so this fixture still covers an intervening possible run after removing the generic `test`/`tests` word rule.
 - No other existing fixture changed output in this round.
+
+## Shared environment-assignment parsing for test scripts
+
+- `testdata/quoted_env_test_script.jsonl` (new, plain + json): `A='x' ./scripts/test.sh`, followed by "All tests pass.". 9cdc7d6 recorded no run and flagged `claim_no_run` (exit 1); the shared assignment parser records an unknown-status `possible test run (test script)` and an unknown-status note (exit 0), as required by D-128 (a).
+- No other existing fixture changed output in this round.

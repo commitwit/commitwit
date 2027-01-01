@@ -1,0 +1,39 @@
+{
+  "session_id": "s",
+  "runs": [
+    {
+      "tool_use_id": "t1",
+      "index": 0,
+      "command": "A='x' ./scripts/test.sh",
+      "kind": "test",
+      "piped": false,
+      "status": "unknown",
+      "status_source": "none",
+      "reason": "possible test run (test script)"
+    }
+  ],
+  "edits": 0,
+  "non_code_edits": 0,
+  "claims": [
+    {
+      "index": 2,
+      "text": "All tests pass"
+    }
+  ],
+  "findings": [],
+  "notes": [
+    {
+      "check": "claim_unknown",
+      "flagged": false,
+      "claim_index": 2,
+      "run_id": "t1",
+      "detail": "tests claimed to pass, but the last test run's status is unknown: possible test run (test script)",
+      "basis": [
+        "last_run_before_claim",
+        "wrapped_run_new_in_v012",
+        "status_unknown",
+        "possible_run_unknown"
+      ]
+    }
+  ]
+}

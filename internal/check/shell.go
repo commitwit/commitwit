@@ -29,7 +29,8 @@ type shellTok struct {
 }
 
 type simpleCmd struct {
-	argv []string
+	argv   []string
+	tokens []shellTok // original tokenizer metadata, aligned with argv
 }
 
 type pipelineItem struct {
@@ -80,7 +81,7 @@ func lineShellHeredocInfo(line string) (isShell, piped, masked bool, reason stri
 	items := parsePipelines(toks)
 	for _, item := range items {
 		for stageIdx, sc := range item.cmds {
-			argv := unwrapCommand(sc.argv)
+			argv := effectiveCommand(sc)
 			if len(argv) == 0 {
 				continue
 			}
@@ -521,7 +522,7 @@ func parsePipelines(toks []shellTok) []pipelineItem {
 			}
 		case tokWord:
 			if !inArgs {
-				if t.assignment || (!t.quoted && t.val == "!") {
+				if isEnvAssignment(t) || (!t.quoted && t.val == "!") {
 					continue
 				}
 				// A command prefix (assignments, "!") may follow a reserved word
@@ -533,6 +534,7 @@ func parsePipelines(toks []shellTok) []pipelineItem {
 				}
 			}
 			curCmd.argv = append(curCmd.argv, t.val)
+			curCmd.tokens = append(curCmd.tokens, t)
 		case tokPipe:
 			flushCmd()
 		case tokLParen:
@@ -599,7 +601,7 @@ func analyzeShellCommandDepth(cmd string, depth int) shellAnalysis {
 	if depth > maxShellRecurseDepth {
 		// Nested deeper than the cap: if the remaining text names a test runner,
 		// record an unknown-status run rather than dropping it (never "no run").
-		if v010TestCmd.MatchString(cmd) || dynamicTestHint.MatchString(cmd) {
+		if v010TestCmd.MatchString(cmd) || dynamicTestHint.MatchString(cmd) || parsedRunnerHint(cmd, 0) {
 			return shellAnalysis{isTest: true, possibleOnly: true, possibleReason: "possible test run (shell wrapper nested deeper than 8)"}
 		}
 		return shellAnalysis{}
@@ -660,7 +662,7 @@ func analyzeShellCommandDepth(cmd string, depth int) shellAnalysis {
 				errexitSet = true
 			}
 
-			unwrapped := unwrapCommand(stripShellGroupWords(sc.argv))
+			unwrapped := effectiveCommand(sc)
 			if len(unwrapped) == 0 {
 				continue
 			}
@@ -787,7 +789,24 @@ func looksLikeDynamicTestScript(script string) bool {
 	if !strings.Contains(script, "$") && !strings.ContainsRune(script, 96) {
 		return false
 	}
-	return dynamicTestHint.MatchString(script)
+	// Variable expansion within mention arguments does not execute a runner.
+	// Backticks are not split by the tokenizer, so keep those conservative.
+	if !strings.ContainsRune(script, 96) && isClearRunnerMention(script) {
+		return false
+	}
+	if dynamicTestHint.MatchString(script) {
+		return true
+	}
+	// Inspect decoded shell words as well, after removing environment assignments.
+	for _, item := range parsePipelines(tokenizeShell(script)) {
+		for _, sc := range item.cmds {
+			argv := effectiveCommand(sc)
+			if len(argv) > 0 && dynamicTestHint.MatchString(strings.Join(argv, " ")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isSetPipefail(argv []string) bool {
@@ -866,7 +885,7 @@ func unwrapCommand(argv []string) []string {
 					i += 2
 					continue
 				}
-				if strings.HasPrefix(a, "-") || envAssignRe.MatchString(a) {
+				if strings.HasPrefix(a, "-") || isUtilityAssignment(a) {
 					i++
 					continue
 				}
@@ -940,7 +959,7 @@ func unwrapCommand(argv []string) []string {
 				}
 				i++
 			}
-			for i < len(argv) && envAssignRe.MatchString(argv[i]) {
+			for i < len(argv) && isUtilityAssignment(argv[i]) {
 				i++
 			}
 			argv = argv[i:]
@@ -1205,7 +1224,7 @@ func isTestCommand(argv []string) bool {
 				i++
 				continue
 			}
-			if strings.HasPrefix(a, "-") || envAssignRe.MatchString(a) {
+			if strings.HasPrefix(a, "-") || isUtilityAssignment(a) {
 				continue
 			}
 			if strings.ToLower(a) == "test" {
@@ -1265,7 +1284,7 @@ func isPossibleTestCommand(argv []string) (bool, string) {
 	switch bin {
 	case "eval":
 		joined := strings.Join(args, " ")
-		if dynamicTestHint.MatchString(joined) {
+		if dynamicTestHint.MatchString(joined) || parsedEvalHint(joined) {
 			return true, "possible test run (eval wrapper)"
 		}
 		return false, ""
@@ -1279,8 +1298,13 @@ func isPossibleTestCommand(argv []string) (bool, string) {
 			}
 			i++
 		}
-		if i < len(args) && isTestCommand(args[i:]) {
-			return true, "possible test run (xargs wrapper)"
+		if i < len(args) {
+			if isTestCommand(args[i:]) {
+				return true, "possible test run (xargs wrapper)"
+			}
+			if ok, _ := isPossibleTestCommand(args[i:]); ok {
+				return true, "possible test run (xargs wrapper)"
+			}
 		}
 		return false, ""
 	case "just", "task", "rake", "sbt", "bazel", "bazelisk", "flutter", "dart", "lein", "ctest":
@@ -1298,7 +1322,7 @@ func isPossibleTestCommand(argv []string) (bool, string) {
 				i++
 				continue
 			}
-			if strings.HasPrefix(a, "-") || envAssignRe.MatchString(a) {
+			if strings.HasPrefix(a, "-") || isUtilityAssignment(a) {
 				continue
 			}
 			al := strings.ToLower(a)
@@ -1355,6 +1379,11 @@ func isPossibleTestCommand(argv []string) (bool, string) {
 		return true, "possible test run (test script)"
 	}
 
+	if idx := nestedWrapperCommandIndex(argv); idx > 0 && idx < len(argv) {
+		if ok, reason := isPossibleTestCommand(argv[idx:]); ok {
+			return true, reason
+		}
+	}
 	return false, ""
 }
 
