@@ -312,7 +312,7 @@ func TestFinalScanNormalSecretsOutputUnchanged(t *testing.T) {
 	enc := json.NewEncoder(&want)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
-	_ = enc.Encode(checkJSON{Report: wantRep, SecretFindings: wantSF, SecretNotes: wantSN})
+	_ = enc.Encode(checkJSON{Report: wantRep, Findings: findingsJSON(wantRep.Findings), Notes: findingsJSON(wantRep.Notes), SecretFindings: wantSF, SecretNotes: wantSN})
 	if js != want.String() || errOut != "" {
 		t.Errorf("normal JSON output changed:\n%s\nwant:\n%s\nstderr: %s", js, want.String(), errOut)
 	}

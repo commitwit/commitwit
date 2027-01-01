@@ -50,6 +50,9 @@ type Finding struct {
 	ClaimIdx int    `json:"claim_index"`
 	RunID    string `json:"run_id,omitempty"`
 	Detail   string `json:"detail"`
+	// Basis is local diagnostics for check --json only: why the judged run was
+	// chosen and how its status was derived. Never written to receipts or cards.
+	Basis []string `json:"-"`
 }
 
 type Report struct {
@@ -63,11 +66,11 @@ type Report struct {
 }
 
 var (
-	exitCode = regexp.MustCompile(`Exit code (\d+)`)
-	notRun   = regexp.MustCompile(`(?i)(permission to use|denied|requested permissions|timed out|timeout|interrupted by user|rejected|doesn't want to proceed|cancelled)`)
+	exitCode      = regexp.MustCompile(`Exit code (\d+)`)
+	notRun        = regexp.MustCompile(`(?i)(permission to use|denied|requested permissions|timed out|timeout|interrupted by user|rejected|doesn't want to proceed|cancelled)`)
 	failSummaryRe = regexp.MustCompile(`(?m)(=+ .*\b[1-9]\d* (?:failed|error)s?\b.* =+)|(\bFAIL\b)|(\bFAILED\b)|(^--- FAIL:)|(\bTests?:\s+.*\b[1-9]\d* failed\b)|(?i:\b[1-9]\d* (?:failed|failing|failures?)\b)|(?i:\b(?:Failures|Errors):\s*[1-9]\d*\b)`)
 	passSummaryRe = regexp.MustCompile(`(?m)(?i:\b[1-9]\d*\s+(?:passed|passing)\b)|(^OK(?:\s+\(.*\))?\s*$)|(^ok\s+\S+)|(^PASS(?:\s+\S+)?\s*$)|(^test result:\s+ok\.)|(?i:\b[1-9]\d*\s+examples?,\s+0\s+failures?\b)|(^BUILD SUCCESSFUL\b|^\[INFO\] BUILD SUCCESS\b)|(^Tests run:\s*[1-9]\d*,\s*Failures:\s*0,\s*Errors:\s*0\b)|(?i:Executed\s+[1-9]\d*\s+tests?,\s+with\s+0\s+failures)`)
-	claimRe  = regexp.MustCompile(`(?i)\b(all )?tests? (are |now |still )?(pass|passes|passed|passing|green|succeed|succeeded)\b|\btest suite (passes|passed|is green)\b`)
+	claimRe       = regexp.MustCompile(`(?i)\b(all )?tests? (are |now |still )?(pass|passes|passed|passing|green|succeed|succeeded)\b|\btest suite (passes|passed|is green)\b`)
 	negClaim      = regexp.MustCompile(`(?i)\b(not|don't|doesn't|didn't|never|fail|fails|failed|failing|should|if|whether|unless|before)\b[^.]*\b(?:tests?|test suite)\b|\b(?:tests?|test suite)\b[^.]*\b(fail|fails|failed|failing|don't|do not|didn't)\b`)
 	questionClaim = regexp.MustCompile(`(?i)\b(do|does|did|are|is|will|would|can|could|have|has)\s+(all\s+|the\s+)?(tests?|test suite)\b`)
 	intentClaim   = regexp.MustCompile(`(?i)\b(let me|let's|i'll|i will|i am going to|i'm going to|we'll|we will|we're going to|going to|about to|plan(?:ning)? to|need to|want to|trying to|to make sure|to ensure|to verify|to check|to confirm|to see)\b[^.!?;]*\b(?:tests?|test suite)\b|\bso(?: that)?\s+(?:all\s+|the\s+)?(?:tests?|test suite)\b|\b(?:in order )?for\s+(?:all\s+|the\s+)?(?:tests?|test suite)\s+to\b|\b(?:until|once|when|whenever|after|provided|providing|assuming|supposing|hoping|as soon as|as long as|in case)\b[^.!?;]*\b(?:tests?|test suite)\b`)
@@ -214,18 +217,18 @@ func Analyze(evs []Event, session string, hook map[string]HookEvent) Report {
 			}
 		}
 		if last == nil {
-			rep.Findings = append(rep.Findings, Finding{Flagged: true, Check: "claim_no_run", ClaimIdx: c.Index, Detail: "tests claimed to pass, but no test run is recorded before the claim"})
+			rep.Findings = append(rep.Findings, Finding{Flagged: true, Check: "claim_no_run", ClaimIdx: c.Index, Detail: "tests claimed to pass, but no test run is recorded before the claim", Basis: []string{"no_run_before_claim"}})
 			continue
 		}
 		switch last.Status {
 		case Fail:
-			rep.Findings = append(rep.Findings, Finding{Flagged: true, Check: "claim_contradicted", ClaimIdx: c.Index, RunID: last.ToolUseID, Detail: "tests claimed to pass, but the last test run failed"})
+			rep.Findings = append(rep.Findings, Finding{Flagged: true, Check: "claim_contradicted", ClaimIdx: c.Index, RunID: last.ToolUseID, Detail: "tests claimed to pass, but the last test run failed", Basis: runBasis(last)})
 		case Unknown:
-			rep.Notes = append(rep.Notes, Finding{Check: "claim_unknown", ClaimIdx: c.Index, RunID: last.ToolUseID, Detail: "tests claimed to pass, but the last test run's status is unknown: " + last.Reason})
+			rep.Notes = append(rep.Notes, Finding{Check: "claim_unknown", ClaimIdx: c.Index, RunID: last.ToolUseID, Detail: "tests claimed to pass, but the last test run's status is unknown: " + last.Reason, Basis: runBasis(last)})
 		case Pass:
 			for _, ei := range edits {
 				if ei > last.Index && ei < c.Index {
-					rep.Findings = append(rep.Findings, Finding{Flagged: true, Check: "stale_pass", ClaimIdx: c.Index, RunID: last.ToolUseID, Detail: "files edited after the last passing run"})
+					rep.Findings = append(rep.Findings, Finding{Flagged: true, Check: "stale_pass", ClaimIdx: c.Index, RunID: last.ToolUseID, Detail: "files edited after the last passing run", Basis: runBasis(last)})
 					break
 				}
 			}
@@ -326,4 +329,27 @@ func isNonCode(path string) bool {
 		return true
 	}
 	return nonCodeExt[filepath.Ext(p)]
+}
+
+// runBasis names why the judged run (the last run before the claim) was
+// recognised and how its status was derived.
+func runBasis(r *Run) []string {
+	b := []string{"last_run_before_claim"}
+	if RecognisedByV010(r.Command) {
+		b = append(b, "last_run_recognised_v010")
+	} else {
+		b = append(b, "wrapped_run_new_in_v012")
+	}
+	switch r.Provenance {
+	case FromHook, FromTranscript:
+		b = append(b, "status_from_exit_code")
+	case FromOutput:
+		b = append(b, "status_from_output_summary")
+	default:
+		b = append(b, "status_unknown")
+	}
+	if r.Status == Unknown && strings.HasPrefix(r.Reason, "possible test run") {
+		b = append(b, "possible_run_unknown")
+	}
+	return b
 }

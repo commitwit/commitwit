@@ -4,8 +4,10 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -85,7 +87,26 @@ func analyzeTranscript(tp, ep string) (check.Report, []check.Event, []byte, erro
 	return a.rep, a.evs, a.raw, err
 }
 
+// activePublicKeyEncodings returns the encodings of the existing signing public
+// key (raw base64 and PKIX PEM), or nil when no key exists. It never creates a key.
+func activePublicKeyEncodings(keyPath string) []string {
+	pub, err := receipt.LoadExistingSigningPublicKey(keyPath)
+	if err != nil || len(pub) == 0 {
+		return nil
+	}
+	out := []string{base64.StdEncoding.EncodeToString(pub)}
+	if der, err := x509.MarshalPKIXPublicKey(pub); err == nil {
+		pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+		out = append(out, string(pemBytes), strings.TrimSpace(string(pemBytes)), base64.StdEncoding.EncodeToString(der))
+	}
+	return out
+}
+
 func analyze(tp, ep string, includeSecrets bool) (analysis, error) {
+	return analyzeWithKey(tp, ep, includeSecrets, "")
+}
+
+func analyzeWithKey(tp, ep string, includeSecrets bool, keyPath string) (analysis, error) {
 	raw, err := os.ReadFile(tp)
 	if err != nil {
 		return analysis{}, err
@@ -105,7 +126,7 @@ func analyze(tp, ep string, includeSecrets bool) (analysis, error) {
 	rd := redact.New()
 	var secrets check.SecretReport
 	if includeSecrets {
-		secrets = check.ScanSecrets(evs, rd)
+		secrets = check.ScanSecretsExempting(evs, rd, activePublicKeyEncodings(keyPath)...)
 	}
 	return analysis{rep: rep, evs: evs, raw: raw, secrets: secrets, rd: rd}, nil
 }
@@ -115,8 +136,28 @@ func analyze(tp, ep string, includeSecrets bool) (analysis, error) {
 // the secret_exposure check found something.
 type checkJSON struct {
 	check.Report
+	Findings       []findingJSON         `json:"findings"`
+	Notes          []findingJSON         `json:"notes"`
 	SecretFindings []check.SecretFinding `json:"secret_findings,omitempty"`
 	SecretNotes    []check.SecretNote    `json:"secret_notes,omitempty"`
+}
+
+// findingJSON is a finding plus its local diagnostic basis. It is emitted only
+// by check --json; receipts and cards never carry basis.
+type findingJSON struct {
+	check.Finding
+	Basis []string `json:"basis,omitempty"`
+}
+
+func findingsJSON(in []check.Finding) []findingJSON {
+	if in == nil {
+		return nil
+	}
+	out := make([]findingJSON, 0, len(in))
+	for _, f := range in {
+		out = append(out, findingJSON{Finding: f, Basis: f.Basis})
+	}
+	return out
 }
 
 func knownReason(s string) bool {
@@ -261,7 +302,7 @@ func runCheck(args []string) int {
 		enc := json.NewEncoder(&out)
 		enc.SetIndent("", "  ")
 		enc.SetEscapeHTML(false) // keep <SECRET:type#n> placeholders literal
-		_ = enc.Encode(checkJSON{Report: rep, SecretFindings: secretFindings, SecretNotes: secretNotes})
+		_ = enc.Encode(checkJSON{Report: rep, Findings: findingsJSON(rep.Findings), Notes: findingsJSON(rep.Notes), SecretFindings: secretFindings, SecretNotes: secretNotes})
 	} else {
 		fmt.Fprintf(&out, "test runs: %d, file edits: %d, claims that tests pass: %d, findings: %d, unknown: %d\n", len(rep.Runs), rep.Edits, len(rep.Claims), len(rep.Findings), len(rep.Notes)+len(secretNotes))
 		for _, r := range rep.Runs {
@@ -305,7 +346,7 @@ func runReceipt(args []string) int {
 		usage()
 		return 2
 	}
-	a, err := analyze(*tp, *ep, *secretsFlag)
+	a, err := analyzeWithKey(*tp, *ep, *secretsFlag, *keyPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "commitwit:", err)
 		return 2
@@ -429,7 +470,7 @@ func runCard(args []string) int {
 		fmt.Fprintln(os.Stderr, "commitwit: --post requires --pr <n>")
 		return 2
 	}
-	a, err := analyze(*tp, *ep, *secretsFlag)
+	a, err := analyzeWithKey(*tp, *ep, *secretsFlag, *keyPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "commitwit:", err)
 		return 2
