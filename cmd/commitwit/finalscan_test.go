@@ -337,7 +337,7 @@ func TestFinalScanNormalSecretsOutputUnchanged(t *testing.T) {
 	if _, errOut, code := capture(t, []string{"verify", "--receipt", rf, "--sha", finalTestSHA}); code != 0 {
 		t.Fatalf("receipt verification exit %d: %s", code, errOut)
 	}
-	md, errOut, code := capture(t, []string{"card", "--transcript", p, "--receipt", rf, "--secrets"})
+	md, errOut, code := capture(t, []string{"card", "--transcript", p, "--key", filepath.Join(tmp, "key"), "--receipt", rf, "--secrets"})
 	if code != 0 || errOut != "" {
 		t.Fatalf("card exit %d: %s", code, errOut)
 	}

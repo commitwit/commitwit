@@ -73,6 +73,27 @@ func LoadOrCreateKey(keyPath string) (ed25519.PublicKey, ed25519.PrivateKey, err
 	return pub, priv, nil
 }
 
+// LoadExistingSigningPublicKey returns the public key of the configured signing
+// key without creating a key when none exists.
+func LoadExistingSigningPublicKey(keyPath string) (ed25519.PublicKey, error) {
+	if keyPath == "" {
+		var err error
+		keyPath, err = DefaultKeyPath()
+		if err != nil {
+			return nil, err
+		}
+	}
+	data, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("read key for supplied receipt: %w", err)
+	}
+	priv, err := parsePrivateKeyPEM(data)
+	if err != nil {
+		return nil, fmt.Errorf("parse key %s: %w", keyPath, err)
+	}
+	return priv.Public().(ed25519.PublicKey), nil
+}
+
 // LoadPublicKey reads a PEM-encoded Ed25519 public key from path.
 func LoadPublicKey(path string) (ed25519.PublicKey, error) {
 	data, err := os.ReadFile(path)

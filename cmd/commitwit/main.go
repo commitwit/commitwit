@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -440,6 +441,12 @@ func runCard(args []string) int {
 			fmt.Fprintln(os.Stderr, "commitwit:", err)
 			return 2
 		}
+		if err := a.validateSuppliedReceipt(envBytes, *keyPath, *shaFlag); err != nil {
+			if !errors.Is(err, errSuppliedAlreadyReported) {
+				fmt.Fprintln(os.Stderr, "commitwit:", err)
+			}
+			return 2
+		}
 	} else {
 		sha, err := resolveSHA(*shaFlag)
 		if err != nil {
@@ -475,6 +482,10 @@ func runCard(args []string) int {
 	md := card.RenderWithSecrets(cardRep, cardSecrets, envBytes, cardNotes...)
 	// Cards embed the receipt as base64, so also scan the receipt bytes themselves.
 	if a.blockUnsafeOutput(md, string(envBytes)) {
+		return 2
+	}
+	if err := card.CheckSize(md); err != nil {
+		fmt.Fprintln(os.Stderr, "commitwit:", err)
 		return 2
 	}
 	if !*post {

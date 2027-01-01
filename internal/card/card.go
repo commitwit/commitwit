@@ -23,8 +23,11 @@ const (
 	MaxSectionRows = 50
 	// MaxCardBytes caps the total rendered card size well under GitHub's
 	// 65,536-byte comment limit while preserving the embedded signed receipt.
-	MaxCardBytes   = 60000
-	TruncationNote = "\n\n_Card truncated to stay within GitHub's comment size limit; full counts are in the signed receipt._\n"
+	MaxCardBytes = 60000
+	// HardMaxCardBytes is the absolute limit for the final card, including the
+	// embedded receipt. Cards above it are neither printed nor posted.
+	HardMaxCardBytes = 65000
+	TruncationNote   = "\n\n_Card truncated to stay within GitHub's comment size limit; full counts are in the signed receipt._\n"
 )
 
 // Render formats a Markdown PR risk card with headline counts, findings with
@@ -198,7 +201,7 @@ func capCardSize(body, receiptBlock string, limit int) string {
 	if cut > len(body) {
 		cut = len(body)
 	}
-	for cut > 0 && !utf8.RuneStart(body[cut]) {
+	for cut > 0 && cut < len(body) && !utf8.RuneStart(body[cut]) {
 		cut--
 	}
 	trimmed := body[:cut]
@@ -268,11 +271,22 @@ type PostResult struct {
 	CommentID string
 }
 
+// CheckSize refuses a final card body larger than HardMaxCardBytes.
+func CheckSize(body string) error {
+	if len(body) > HardMaxCardBytes {
+		return fmt.Errorf("refusing to emit or post card: final card is %d bytes including the receipt, over the limit of %d bytes", len(body), HardMaxCardBytes)
+	}
+	return nil
+}
+
 // Post publishes the Markdown card to GitHub PR pr using the developer's local
 // gh CLI. If an existing CommitWit comment authored by the authenticated caller
 // is present, it is updated in place via gh api; otherwise a new comment is
 // created via gh pr comment.
 func Post(pr int, repo string, body string, run CmdRunner) (PostResult, error) {
+	if err := CheckSize(body); err != nil {
+		return PostResult{}, err
+	}
 	if pr <= 0 {
 		return PostResult{}, fmt.Errorf("invalid PR number %d", pr)
 	}
