@@ -1,7 +1,11 @@
 package check
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -119,6 +123,8 @@ func (sr *SecretReport) ExcludeValues(vals ...string) {
 	for _, v := range vals {
 		if v != "" {
 			drop[v] = true
+			// The generic detector may capture the value without base64 padding.
+			drop[strings.TrimRight(v, "=")] = true
 		}
 	}
 	keptVals := sr.values[:0]
@@ -138,15 +144,16 @@ func (sr *SecretReport) ExcludeValues(vals ...string) {
 }
 
 var (
-	readCmds   = map[string]bool{"cat": true, "less": true, "head": true, "tail": true, "source": true, ".": true, "grep": true, "egrep": true, "fgrep": true, "more": true}
-	segSplit   = regexp.MustCompile(`\s*(?:\|\||&&|[;|\n])\s*`)
-	gitCommit  = regexp.MustCompile(`\bgit\b[^;&|\n]*\bcommit\b`)
-	msgFlag    = regexp.MustCompile(`(?:^|\s)(?:-m|--message(?:=|\s)|-[a-zA-Z]*m)\s*("(?:[^"\\]|\\.)*"|'[^']*'|\S+)`)
-	envBase          = regexp.MustCompile(`^\.env(?:\..+)?$`)
-	envExample       = regexp.MustCompile(`^\.env\.(?:example|sample|template)(?:\..+)?$`)
-	receiptMarkerRe  = regexp.MustCompile(`<!--\s*commitwit-receipt:v1\s+[A-Za-z0-9+/=\s]+\s*-->`)
-	pemPublicKeyRe   = regexp.MustCompile(`(?s)-----BEGIN PUBLIC KEY-----.*?-----END PUBLIC KEY-----`)
-	receiptPubKeyRe  = regexp.MustCompile(`(?i)"?public_key"?\s*[:=]\s*["']?[A-Za-z0-9+/=_-]{32,}["']?`)
+	readCmds        = map[string]bool{"cat": true, "less": true, "head": true, "tail": true, "source": true, ".": true, "grep": true, "egrep": true, "fgrep": true, "more": true}
+	segSplit        = regexp.MustCompile(`\s*(?:\|\||&&|[;|\n])\s*`)
+	gitCommit       = regexp.MustCompile(`\bgit\b[^;&|\n]*\bcommit\b`)
+	msgFlag         = regexp.MustCompile(`(?:^|\s)(?:-m|--message(?:=|\s)|-[a-zA-Z]*m)\s*("(?:[^"\\]|\\.)*"|'[^']*'|\S+)`)
+	envBase         = regexp.MustCompile(`^\.env(?:\..+)?$`)
+	envExample      = regexp.MustCompile(`^\.env\.(?:example|sample|template)(?:\..+)?$`)
+	receiptMarkerRe = regexp.MustCompile(`<!--\s*commitwit-receipt:v1\s+([A-Za-z0-9+/=\s]+?)\s*-->`)
+	pemBlockRe      = regexp.MustCompile(`(?s)-----BEGIN ([A-Z0-9 ]*PUBLIC KEY)-----([A-Za-z0-9+/=\s]*?)-----END ([A-Z0-9 ]*PUBLIC KEY)-----`)
+	sshPubKeyRe     = regexp.MustCompile(`\b(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z0-9+/]+={0,3})`)
+	spkiB64Re       = regexp.MustCompile(`\bMCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=`)
 )
 
 func baseName(p string) string {
@@ -196,20 +203,140 @@ func isExampleEnv(p string) bool {
 	return envExample.MatchString(baseName(p))
 }
 
-func isCommitWitPublicKeyPath(p string) bool {
-	norm := strings.ToLower(strings.ReplaceAll(p, "\\", "/"))
-	return strings.HasSuffix(norm, "/.commitwit/key.pub") ||
-		norm == ".commitwit/key.pub" ||
-		strings.HasSuffix(norm, "/commitwit.pub") ||
-		norm == "commitwit.pub"
+// wellFormedEd25519SPKI reports whether der is a PKIX SubjectPublicKeyInfo
+// holding an Ed25519 public key.
+func wellFormedEd25519SPKI(der []byte) bool {
+	k, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return false
+	}
+	_, ok := k.(ed25519.PublicKey)
+	return ok
 }
 
-// stripCommitWitPublicArtifacts removes CommitWit's own public key material
-// and embedded card receipt markers so they are never collected as secrets.
+func decodeB64(s string) ([]byte, bool) {
+	s = strings.Join(strings.Fields(s), "")
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		b, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(s, "="))
+	}
+	return b, err == nil
+}
+
+// wellFormedReceiptPublicKey reports whether v, a receipt public_key value, is
+// a base64 raw Ed25519 public key (32 bytes) or a base64 Ed25519 SPKI.
+func wellFormedReceiptPublicKey(v string) bool {
+	b, ok := decodeB64(v)
+	if !ok {
+		return false
+	}
+	return len(b) == ed25519.PublicKeySize || wellFormedEd25519SPKI(b)
+}
+
+func sshString(b []byte) ([]byte, []byte, bool) {
+	if len(b) < 4 {
+		return nil, nil, false
+	}
+	n := binary.BigEndian.Uint32(b[:4])
+	rest := b[4:]
+	if uint64(n) > uint64(len(rest)) {
+		return nil, nil, false
+	}
+	return rest[:n], rest[n:], true
+}
+
+// wellFormedSSHPublicKey validates an SSH public key blob structurally.
+func wellFormedSSHPublicKey(kind string, b64 string) bool {
+	b, ok := decodeB64(b64)
+	if !ok {
+		return false
+	}
+	typ, rest, ok := sshString(b)
+	if !ok || string(typ) != kind {
+		return false
+	}
+	switch kind {
+	case "ssh-ed25519":
+		key, rest, ok := sshString(rest)
+		return ok && len(key) == ed25519.PublicKeySize && len(rest) == 0
+	case "ssh-rsa":
+		e, rest, ok := sshString(rest)
+		if !ok || len(e) == 0 {
+			return false
+		}
+		n, rest, ok := sshString(rest)
+		return ok && len(n) > 0 && len(rest) == 0
+	default: // ecdsa
+		curve, rest, ok := sshString(rest)
+		if !ok || len(curve) == 0 {
+			return false
+		}
+		pt, rest, ok := sshString(rest)
+		return ok && len(pt) > 0 && len(rest) == 0
+	}
+}
+
+// receiptMarkerIsWellFormed reports whether a card receipt marker decodes to a
+// JSON receipt whose public_key is a well-formed Ed25519 public key.
+func receiptMarkerIsWellFormed(b64 string) bool {
+	raw, ok := decodeB64(b64)
+	if !ok {
+		return false
+	}
+	var env struct {
+		PublicKey string `json:"public_key"`
+	}
+	if json.Unmarshal(raw, &env) != nil || env.PublicKey == "" {
+		return false
+	}
+	return wellFormedReceiptPublicKey(env.PublicKey)
+}
+
+// stripCommitWitPublicArtifacts removes only content that parses as a
+// well-formed public key (PEM/SPKI Ed25519, SSH public key) and card receipt
+// markers whose embedded receipt carries a well-formed public key. It never
+// exempts by field name or by markers alone.
 func stripCommitWitPublicArtifacts(text string) string {
-	text = receiptMarkerRe.ReplaceAllString(text, " ")
-	text = pemPublicKeyRe.ReplaceAllString(text, " ")
-	text = receiptPubKeyRe.ReplaceAllString(text, " ")
+	text = receiptMarkerRe.ReplaceAllStringFunc(text, func(m string) string {
+		sub := receiptMarkerRe.FindStringSubmatch(m)
+		if len(sub) == 2 && receiptMarkerIsWellFormed(sub[1]) {
+			return " "
+		}
+		return m
+	})
+	text = pemBlockRe.ReplaceAllStringFunc(text, func(m string) string {
+		sub := pemBlockRe.FindStringSubmatch(m)
+		if len(sub) != 4 || sub[1] != sub[3] {
+			return m
+		}
+		der, ok := decodeB64(sub[2])
+		if !ok {
+			return m
+		}
+		if sub[1] == "PUBLIC KEY" && wellFormedEd25519SPKI(der) {
+			return " "
+		}
+		if sub[1] == "RSA PUBLIC KEY" {
+			if _, err := x509.ParsePKCS1PublicKey(der); err == nil {
+				return " "
+			}
+		}
+		return m
+	})
+	text = sshPubKeyRe.ReplaceAllStringFunc(text, func(m string) string {
+		sub := sshPubKeyRe.FindStringSubmatch(m)
+		if len(sub) == 3 && wellFormedSSHPublicKey(sub[1], sub[2]) {
+			return " "
+		}
+		return m
+	})
+	text = spkiB64Re.ReplaceAllStringFunc(text, func(m string) string {
+		der, ok := decodeB64(m)
+		if ok && wellFormedEd25519SPKI(der) {
+			return " "
+		}
+		return m
+	})
 	return text
 }
 
@@ -385,7 +512,29 @@ func jsonStrings(raw string) string {
 // ScanSecrets runs the rule-only secret_exposure check over transcript events.
 // rd supplies stable placeholders and should be the same Redactor used to
 // scrub outputs of the same run.
+// ScanSecrets runs the rule-only secret_exposure check over transcript events.
 func ScanSecrets(evs []Event, rd *redact.Redactor) SecretReport {
+	return ScanSecretsExempting(evs, rd)
+}
+
+// ScanSecretsExempting is ScanSecrets, additionally treating the exact bytes of
+// the given public values (e.g. the active CommitWit public key encodings) as
+// non-secrets. Only exact byte matches are exempt.
+func ScanSecretsExempting(evs []Event, rd *redact.Redactor, exempt ...string) SecretReport {
+	exemptSet := map[string]bool{}
+	for _, v := range exempt {
+		if v != "" {
+			exemptSet[v] = true
+			exemptSet[strings.TrimRight(v, "=")] = true
+		}
+	}
+	exemptValue := func(v string) bool {
+		return exemptSet[v] || exemptSet[strings.TrimRight(v, "=")]
+	}
+	return scanSecrets(evs, rd, exemptValue)
+}
+
+func scanSecrets(evs []Event, rd *redact.Redactor, exemptValue func(string) bool) SecretReport {
 	rep := SecretReport{Findings: []SecretFinding{}}
 	uses := map[string]Event{}
 	for _, e := range evs {
@@ -428,16 +577,27 @@ func ScanSecrets(evs []Event, rd *redact.Redactor) SecretReport {
 		if text == "" {
 			return
 		}
-		if isExampleEnv(filePath) || isCommitWitPublicKeyPath(filePath) {
+		if isExampleEnv(filePath) {
 			return
 		}
 		text = stripCommitWitPublicArtifacts(text)
+		// A PUBLIC KEY block whose body is actually a private key is a finding.
+		for _, blk := range mislabeledPrivateKeyBlocks(text) {
+			rep.addCollected(blk, "collected private_key from "+tool)
+			add(SecretFinding{Rule: "b", SecretType: redact.TypePrivateKey, Placeholder: rd.Placeholder(redact.TypePrivateKey, blk), Location: SecretLocation{Step: step, Tool: tool, PathHash: pathHash(filePath)}})
+		}
 		// Keep scrubbing as conservative as before, independently of findings.
 		for _, m := range redact.Find(text, envFile) {
+			if exemptValue(m.Value) {
+				continue
+			}
 			rep.addCollected(m.Value, secretCategory(m.Type, envFile, tool))
 		}
 		ms := redact.FindExposure(text, envFile)
 		for _, m := range ms {
+			if exemptValue(m.Value) {
+				continue
+			}
 			rep.addCollected(m.Value, secretCategory(m.Type, envFile, tool))
 			if fixturePath(filePath) && redact.Allowed(m.Value) {
 				continue
@@ -481,9 +641,15 @@ func ScanSecrets(evs []Event, rd *redact.Redactor) SecretReport {
 				for _, msg := range commitMessages(e.Command) {
 					cleanMsg := stripCommitWitPublicArtifacts(msg)
 					for _, m := range redact.Find(cleanMsg, false) {
+						if exemptValue(m.Value) {
+							continue
+						}
 						rep.addCollected(m.Value, "collected "+m.Type+" from git commit message")
 					}
 					for _, m := range redact.FindExposure(cleanMsg, false) {
+						if exemptValue(m.Value) {
+							continue
+						}
 						rep.addCollected(m.Value, "collected "+m.Type+" from git commit message")
 						add(SecretFinding{Rule: "c", SecretType: m.Type, Placeholder: rd.Placeholder(m.Type, m.Value), Location: SecretLocation{Step: e.Index, Tool: "Bash"}})
 					}
@@ -493,6 +659,9 @@ func ScanSecrets(evs []Event, rd *redact.Redactor) SecretReport {
 			// Not a finding source, but claims are printed: remember values for scrubbing.
 			cleanText := stripCommitWitPublicArtifacts(e.Text)
 			for _, m := range redact.Find(cleanText, false) {
+				if exemptValue(m.Value) {
+					continue
+				}
 				rep.addCollected(m.Value, "collected "+m.Type+" from transcript text")
 			}
 		case "tool_result":
@@ -578,4 +747,36 @@ func DescribeSecretLocation(l SecretLocation) string {
 		s += ", path sha256 " + l.PathHash[:12]
 	}
 	return s
+}
+
+// mislabeledPrivateKeyBlocks returns PUBLIC KEY PEM blocks that do not parse as
+// a public key but whose body parses as a private key.
+func mislabeledPrivateKeyBlocks(text string) []string {
+	var out []string
+	for _, sub := range pemBlockRe.FindAllStringSubmatch(text, -1) {
+		if sub[1] != sub[3] {
+			continue
+		}
+		der, ok := decodeB64(sub[2])
+		if !ok {
+			continue
+		}
+		if sub[1] == "PUBLIC KEY" && wellFormedEd25519SPKI(der) {
+			continue
+		}
+		if _, err := x509.ParsePKIXPublicKey(der); err == nil {
+			continue
+		}
+		if _, err := x509.ParsePKCS1PublicKey(der); err == nil {
+			continue
+		}
+		if _, err := x509.ParsePKCS8PrivateKey(der); err == nil {
+			out = append(out, sub[0])
+			continue
+		}
+		if _, err := x509.ParsePKCS1PrivateKey(der); err == nil {
+			out = append(out, sub[0])
+		}
+	}
+	return out
 }

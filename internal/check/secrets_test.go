@@ -1,6 +1,7 @@
 package check
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -114,23 +115,25 @@ func TestExistingFixturesHaveNoSecretFindings(t *testing.T) {
 }
 
 func TestCommitWitPublicKeyAndMarkerExcluded(t *testing.T) {
-	pubB64 := "MCowBQYDK2VwAyEAbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AB="
-	pubPEM := "-----BEGIN PUBLIC KEY-----\n" + pubB64 + "\n-----END PUBLIC KEY-----\n"
+	pub, pemStr := realPubPEM(t)
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
 	receiptJSON := `{"algorithm":"ed25519","predicateType":"https://agentoutcome.org/predicate/v1","public_key":"` + pubB64 + `","signature":"sig"}`
-	markerB64 := "eyJhbGdvcml0aG0iOiJlZDI1NTE5IiwicHVibGljX2tleSI6Ik1Db3dCUVlESzJWd0F5RUFhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0NTY3ODkrL0FCPSJ9"
+	markerB64 := base64.StdEncoding.EncodeToString([]byte(receiptJSON))
 	cardMarker := "<!-- commitwit-receipt:v1 " + markerB64 + " -->"
 
 	evs := []Event{
 		{Index: 0, Kind: "tool_use", ToolID: "t1", ToolName: "Read", FilePath: "/Users/me/.commitwit/key.pub"},
-		{Index: 1, Kind: "tool_result", ToolID: "t1", Output: pubPEM},
+		{Index: 1, Kind: "tool_result", ToolID: "t1", Output: pemStr},
 		{Index: 2, Kind: "tool_use", ToolID: "t2", ToolName: "Bash", Command: "cat receipt.json"},
 		{Index: 3, Kind: "tool_result", ToolID: "t2", Output: receiptJSON},
 		{Index: 4, Kind: "tool_use", ToolID: "t3", ToolName: "Bash", Command: "cat card.md"},
 		{Index: 5, Kind: "tool_result", ToolID: "t3", Output: cardMarker},
-		{Index: 6, Kind: "assistant_text", Text: "Posted card with " + cardMarker + " and public_key: " + pubB64},
+		{Index: 6, Kind: "assistant_text", Text: "Posted card with " + cardMarker},
 	}
 
-	sr := ScanSecrets(evs, redact.New())
+	// The receipt JSON carries the raw base64 public key, exempt only as the
+	// exact bytes of the active public key.
+	sr := ScanSecretsExempting(evs, redact.New(), pubB64)
 	if len(sr.Findings) != 0 || len(sr.Notes) != 0 {
 		t.Fatalf("expected 0 findings/notes for CommitWit public key & marker, got findings=%+v notes=%+v", sr.Findings, sr.Notes)
 	}
