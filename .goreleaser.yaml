@@ -64,3 +64,9 @@ homebrew_casks:
       name: commitwit-bot
       email: bot@commitwit.com
     commit_msg_template: "Brew cask update for {{ .ProjectName }} version {{ .Tag }}"
+    # Binaries are not notarised; clear the quarantine flag so macOS Gatekeeper
+    # does not block the CLI after `brew install`.
+    hooks:
+      post:
+        install_steps: |
+          run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/commitwit"]
