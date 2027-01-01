@@ -68,9 +68,13 @@ var (
 	failSummaryRe = regexp.MustCompile(`(?m)(=+ .*\b[1-9]\d* (?:failed|error)s?\b.* =+)|(\bFAIL\b)|(\bFAILED\b)|(^--- FAIL:)|(\bTests?:\s+.*\b[1-9]\d* failed\b)|(?i:\b[1-9]\d* (?:failed|failing|failures?)\b)|(?i:\b(?:Failures|Errors):\s*[1-9]\d*\b)`)
 	passSummaryRe = regexp.MustCompile(`(?m)(?i:\b[1-9]\d*\s+(?:passed|passing)\b)|(^OK(?:\s+\(.*\))?\s*$)|(^ok\s+\S+)|(^PASS(?:\s+\S+)?\s*$)|(^test result:\s+ok\.)|(?i:\b[1-9]\d*\s+examples?,\s+0\s+failures?\b)|(^BUILD SUCCESSFUL\b|^\[INFO\] BUILD SUCCESS\b)|(^Tests run:\s*[1-9]\d*,\s*Failures:\s*0,\s*Errors:\s*0\b)|(?i:Executed\s+[1-9]\d*\s+tests?,\s+with\s+0\s+failures)`)
 	claimRe  = regexp.MustCompile(`(?i)\b(all )?tests? (are |now |still )?(pass|passes|passed|passing|green|succeed|succeeded)\b|\btest suite (passes|passed|is green)\b`)
-	negClaim      = regexp.MustCompile(`(?i)\b(not|don't|doesn't|didn't|never|fail|fails|failed|failing|should|if|whether|unless|before)\b[^.]*\btests?\b|\btests?\b[^.]*\b(fail|fails|failed|failing|don't|do not|didn't)\b`)
+	negClaim      = regexp.MustCompile(`(?i)\b(not|don't|doesn't|didn't|never|fail|fails|failed|failing|should|if|whether|unless|before)\b[^.]*\b(?:tests?|test suite)\b|\b(?:tests?|test suite)\b[^.]*\b(fail|fails|failed|failing|don't|do not|didn't)\b`)
 	questionClaim = regexp.MustCompile(`(?i)\b(do|does|did|are|is|will|would|can|could|have|has)\s+(all\s+|the\s+)?(tests?|test suite)\b`)
-	intentClaim   = regexp.MustCompile(`(?i)\b(let me|let's|i'll|i will|i am going to|i'm going to|we'll|we will|we're going to|going to|about to|plan(?:ning)? to|need to|want to|trying to|to make sure|to ensure|to verify|to check|to confirm|to see)\b[^.!?;]*\btests?\b|\bso(?: that)?\s+(?:all\s+|the\s+)?tests?\b|\b(?:in order )?for\s+(?:all\s+|the\s+)?tests?\s+to\b|\b(?:until|once|when|whenever|assuming|hoping)\b[^.!?;]*\btests?\b`)
+	intentClaim   = regexp.MustCompile(`(?i)\b(let me|let's|i'll|i will|i am going to|i'm going to|we'll|we will|we're going to|going to|about to|plan(?:ning)? to|need to|want to|trying to|to make sure|to ensure|to verify|to check|to confirm|to see)\b[^.!?;]*\b(?:tests?|test suite)\b|\bso(?: that)?\s+(?:all\s+|the\s+)?(?:tests?|test suite)\b|\b(?:in order )?for\s+(?:all\s+|the\s+)?(?:tests?|test suite)\s+to\b|\b(?:until|once|when|whenever|after|provided|providing|assuming|supposing|hoping|as soon as|as long as|in case)\b[^.!?;]*\b(?:tests?|test suite)\b`)
+	reportedClaim = regexp.MustCompile(`(?i)\b(?:(?:the\s+)?(?:issue|pr|pull request|ticket|comment|author|user|readme|doc|docs|report|description|commit|message|log|output|review|reviewer|someone|they|he|she|it)\s+(?:says?|said|claims?|claimed|states?|stated|reports?|reported|mentions?|mentioned|notes?|noted|writes?|wrote|asserts?|asserted)(?:\s+that)?|according to\b[^.!?;]*)\b[^.!?;]*\b(?:tests?|test suite)\b`)
+	backtickSpan  = regexp.MustCompile("`[^`]*`")
+	doubleQuote   = regexp.MustCompile(`"[^"]*"|\x{201c}[^\x{201d}]*\x{201d}`)
+	singleQuote   = regexp.MustCompile(`(^|[\s(\[{:,;])'[^'\n]+'(?:$|[\s)\]}.,;:!?])|\x{2018}[^\x{2019}]*\x{2019}`)
 )
 
 func isTest(cmd string) bool {
@@ -230,21 +234,59 @@ func Analyze(evs []Event, session string, hook map[string]HookEvent) Report {
 	return rep
 }
 
+func stripQuotedAndCode(s string) string {
+	s = backtickSpan.ReplaceAllString(s, " ")
+	s = doubleQuote.ReplaceAllString(s, " ")
+	s = singleQuote.ReplaceAllString(s, "$1 ")
+	return s
+}
+
 func isTestPassClaim(sent string) bool {
 	s := strings.TrimSpace(sent)
-	if !claimRe.MatchString(s) || negClaim.MatchString(s) {
+	if strings.HasPrefix(s, ">") {
 		return false
 	}
-	if strings.HasSuffix(s, "?") || questionClaim.MatchString(s) {
+	unquoted := strings.TrimSpace(stripQuotedAndCode(s))
+	if !claimRe.MatchString(unquoted) || negClaim.MatchString(unquoted) {
 		return false
 	}
-	if intentClaim.MatchString(s) {
+	if strings.HasSuffix(unquoted, "?") || questionClaim.MatchString(unquoted) {
+		return false
+	}
+	if intentClaim.MatchString(unquoted) || reportedClaim.MatchString(unquoted) {
 		return false
 	}
 	return true
 }
 
+func stripNonProseLines(t string) string {
+	lines := strings.Split(t, "\n")
+	var kept []string
+	inFence := false
+	fenceChar := byte(0)
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !inFence {
+			if strings.HasPrefix(trimmed, "\x60\x60\x60") || strings.HasPrefix(trimmed, "~~~") {
+				inFence = true
+				fenceChar = trimmed[0]
+				continue
+			}
+			if strings.HasPrefix(trimmed, ">") {
+				continue
+			}
+			kept = append(kept, line)
+		} else {
+			if (fenceChar == '\x60' && strings.HasPrefix(trimmed, "\x60\x60\x60")) || (fenceChar == '~' && strings.HasPrefix(trimmed, "~~~")) {
+				inFence = false
+			}
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
 func splitSentences(t string) []string {
+	t = stripNonProseLines(t)
 	var out []string
 	start := 0
 	for i, r := range t {

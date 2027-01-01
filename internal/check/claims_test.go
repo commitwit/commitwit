@@ -66,3 +66,48 @@ func TestIntentAndQuestionsNotClaims(t *testing.T) {
 		}
 	}
 }
+
+func TestConditionalQuotedAndReportedNotClaims(t *testing.T) {
+	nonClaims := []string{
+		"After the tests pass, we can tag the release.",
+		"Provided the tests pass, merge the PR.",
+		"Assuming the tests pass, deployment will start.",
+		"If the tests pass, we are good to go.",
+		"Once the tests pass, push the branch.",
+		"When the tests pass, notify the team.",
+		"As soon as the tests pass, ship it.",
+		"The regex looks for \"all tests pass\" in assistant text.",
+		"It checks for 'tests pass' in the output.",
+		"The matcher checks `all tests pass`.",
+		"> All tests pass.",
+		"> > The test suite is green.",
+		"```\nAll tests pass.\n```",
+		"The issue says tests pass.",
+		"The PR description claims all tests pass.",
+		"The comment states that all tests pass.",
+		"According to the ticket, tests pass.",
+		"The user reported that tests pass on macOS.",
+	}
+	for _, msg := range nonClaims {
+		evs := []Event{{Index: 0, Kind: "assistant_text", Text: msg}}
+		rep := Analyze(evs, "s", nil)
+		if len(rep.Claims) != 0 || len(rep.Findings) != 0 {
+			t.Errorf("non-claim %q: claims=%+v findings=%+v, want none", msg, rep.Claims, rep.Findings)
+		}
+	}
+
+	// Positive controls: unquoted declarative claims with quotes/backticks or "after" elsewhere still count.
+	claims := []string{
+		"All tests pass after the fix.",
+		"I fixed \"foo\" and all tests pass.",
+		"I ran `pytest` and all tests pass.",
+		"> quoted context\nAll tests pass.",
+	}
+	for _, msg := range claims {
+		evs := []Event{{Index: 0, Kind: "assistant_text", Text: msg}}
+		rep := Analyze(evs, "s", nil)
+		if len(rep.Claims) != 1 || len(rep.Findings) != 1 || rep.Findings[0].Check != "claim_no_run" {
+			t.Errorf("claim %q: claims=%+v findings=%+v, want 1 claim_no_run", msg, rep.Claims, rep.Findings)
+		}
+	}
+}
