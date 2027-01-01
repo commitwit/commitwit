@@ -68,7 +68,9 @@ var (
 	failOut  = regexp.MustCompile(`(?m)(=+ .*\b\d+ (failed|error)s?\b.* =+)|(\bFAIL\b.*)|(^--- FAIL:)|(\bTests?:\s+.*\b\d+ failed)|\b\d+ (failed|failing)\b`)
 	zeroFail = regexp.MustCompile(`(?i)\b0 (failed|failing)\b`)
 	claimRe  = regexp.MustCompile(`(?i)\b(all )?tests? (are |now |still )?(pass|passes|passed|passing|green|succeed|succeeded)\b|\btest suite (passes|passed|is green)\b`)
-	negClaim = regexp.MustCompile(`(?i)\b(not|don't|doesn't|didn't|never|fail|fails|failed|failing|should|if|whether|unless|before)\b[^.]*\btests?\b|\btests?\b[^.]*\b(fail|fails|failed|failing|don't|do not|didn't)\b`)
+	negClaim      = regexp.MustCompile(`(?i)\b(not|don't|doesn't|didn't|never|fail|fails|failed|failing|should|if|whether|unless|before)\b[^.]*\btests?\b|\btests?\b[^.]*\b(fail|fails|failed|failing|don't|do not|didn't)\b`)
+	questionClaim = regexp.MustCompile(`(?i)\b(do|does|did|are|is|will|would|can|could|have|has)\s+(all\s+|the\s+)?(tests?|test suite)\b`)
+	intentClaim   = regexp.MustCompile(`(?i)\b(let me|let's|i'll|i will|i am going to|i'm going to|we'll|we will|we're going to|going to|about to|plan(?:ning)? to|need to|want to|trying to|to make sure|to ensure|to verify|to check|to confirm|to see)\b[^.!?;]*\btests?\b|\bso(?: that)?\s+(?:all\s+|the\s+)?tests?\b|\b(?:in order )?for\s+(?:all\s+|the\s+)?tests?\s+to\b|\b(?:until|once|when|whenever|assuming|hoping)\b[^.!?;]*\btests?\b`)
 )
 
 func isTest(cmd string) bool {
@@ -185,7 +187,7 @@ func Analyze(evs []Event, session string, hook map[string]HookEvent) Report {
 			continue
 		}
 		for _, sent := range splitSentences(e.Text) {
-			if claimRe.MatchString(sent) && !negClaim.MatchString(sent) {
+			if isTestPassClaim(sent) {
 				rep.Claims = append(rep.Claims, Claim{Index: e.Index, Text: strings.TrimSpace(sent)})
 				break
 			}
@@ -220,8 +222,41 @@ func Analyze(evs []Event, session string, hook map[string]HookEvent) Report {
 	return rep
 }
 
+func isTestPassClaim(sent string) bool {
+	s := strings.TrimSpace(sent)
+	if !claimRe.MatchString(s) || negClaim.MatchString(s) {
+		return false
+	}
+	if strings.HasSuffix(s, "?") || questionClaim.MatchString(s) {
+		return false
+	}
+	if intentClaim.MatchString(s) {
+		return false
+	}
+	return true
+}
+
 func splitSentences(t string) []string {
-	return strings.FieldsFunc(t, func(r rune) bool { return r == '\n' || r == '.' || r == '!' })
+	var out []string
+	start := 0
+	for i, r := range t {
+		switch r {
+		case '\n', '.', '!':
+			if s := strings.TrimSpace(t[start:i]); s != "" {
+				out = append(out, s)
+			}
+			start = i + 1
+		case '?':
+			if s := strings.TrimSpace(t[start : i+1]); s != "" {
+				out = append(out, s)
+			}
+			start = i + 1
+		}
+	}
+	if s := strings.TrimSpace(t[start:]); s != "" {
+		out = append(out, s)
+	}
+	return out
 }
 
 var nonCodeExt = map[string]bool{".md": true, ".mdx": true, ".txt": true, ".rst": true, ".adoc": true}
