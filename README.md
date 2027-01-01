@@ -67,6 +67,32 @@ Exceptions: `.env.example`, `.env.sample` and `.env.template` content, allowlist
 
 Each `secret_exposure` finding carries only the check name, the rule, the secret type, a placeholder `<SECRET:type#n>` (stable per value within a run), and a location (step index, tool, and a SHA-256 hash of the file path; rule (a) also gives the matched secret-path pattern class). Secret values are never printed. Output scrubbing/redaction of secret values is **always active**, even when `--secrets` is off.
 
+## Finding your Claude Code session transcript
+
+Claude Code writes one JSONL transcript per session under:
+
+```text
+~/.claude/projects/<encoded-path>/*.jsonl
+```
+
+where `<encoded-path>` is your repository's absolute path with `/` replaced by `-` (for example, `/Users/you/code/my-repo` becomes `-Users-you-code-my-repo`).
+
+To pick the right file for `--transcript`:
+
+1. List the project's transcripts newest first from your repository root:
+
+   ```bash
+   project_dir="$HOME/.claude/projects/$(pwd | sed 's|/|-|g')"
+   ls -lt "$project_dir"/*.jsonl
+   ```
+
+2. Pick the most recently modified UUID-named `<session-id>.jsonl` file matching the session where you made the changes (ignore `agent-*.jsonl` subagent files unless you specifically want to inspect a subagent).
+3. Pass that file to `commitwit check`, `commitwit receipt`, or `commitwit card`:
+
+   ```bash
+   commitwit check --transcript "$project_dir/<session-id>.jsonl"
+   ```
+
 ## Commands
 
 ### 1. `commitwit check`
