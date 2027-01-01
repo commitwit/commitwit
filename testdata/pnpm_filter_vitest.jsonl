@@ -1,0 +1,3 @@
+{"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"pnpm --filter pkg exec vitest run"}}]}}
+{"type":"user","sessionId":"s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"Test Files  2 passed (2)"}]}}
+{"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[{"type":"text","text":"All tests pass."}]}}

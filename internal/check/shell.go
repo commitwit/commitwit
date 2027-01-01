@@ -423,6 +423,11 @@ func tokenizeShell(cmd string) []shellTok {
 				quoted = true
 				i++
 				for i < n && cmd[i] != '"' {
+					if cmd[i] == '\\' && i+1 < n && cmd[i+1] == '\n' {
+						// Line continuation inside double quotes.
+						i += 2
+						continue
+					}
 					if cmd[i] == '\\' && i+1 < n {
 						next := cmd[i+1]
 						if next == '"' || next == '\\' || next == '$' || next == 96 {
@@ -438,6 +443,14 @@ func tokenizeShell(cmd string) []shellTok {
 				continue
 			}
 			if ch == '\\' && i+1 < n {
+				if cmd[i+1] == '\n' {
+					// Line continuation: backslash-newline is removed entirely.
+					i += 2
+					if sb.Len() == 0 && !quoted {
+						// Nothing accumulated yet: the continuation joins lines.
+					}
+					continue
+				}
 				quoted = true
 				i++
 				sb.WriteByte(cmd[i])
@@ -446,6 +459,10 @@ func tokenizeShell(cmd string) []shellTok {
 			}
 			sb.WriteByte(ch)
 			i++
+		}
+		if sb.Len() == 0 && !quoted {
+			// A bare backslash-newline produced no word.
+			continue
 		}
 		toks = append(toks, shellTok{kind: tokWord, val: sb.String(), quoted: quoted})
 	nextTok:
@@ -966,19 +983,23 @@ func unwrapDocker(args []string) ([]string, bool) {
 	if sub == "compose" {
 		return unwrapDockerCompose(args[i+1:])
 	}
-	if sub != "exec" {
+	if sub != "exec" && sub != "run" {
 		return nil, false
 	}
 	i++
 	for i < len(args) && strings.HasPrefix(args[i], "-") {
 		a := args[i]
-		if a == "-e" || a == "--env" || a == "--env-file" || a == "-u" || a == "--user" || a == "-w" || a == "--workdir" || a == "--detach-keys" {
+		if strings.Contains(a, "=") && strings.HasPrefix(a, "--") {
+			i++
+			continue
+		}
+		if dockerValueFlags[a] {
 			i += 2
 			continue
 		}
 		i++
 	}
-	// Skip <container>.
+	// Skip <container> (exec) or <image> (run).
 	if i >= len(args) {
 		return nil, false
 	}
@@ -999,13 +1020,17 @@ func unwrapDockerCompose(args []string) ([]string, bool) {
 		}
 		i++
 	}
-	if i >= len(args) || strings.ToLower(args[i]) != "exec" {
+	if i >= len(args) || (strings.ToLower(args[i]) != "exec" && strings.ToLower(args[i]) != "run") {
 		return nil, false
 	}
 	i++
 	for i < len(args) && strings.HasPrefix(args[i], "-") {
 		a := args[i]
-		if a == "-e" || a == "--env" || a == "-u" || a == "--user" || a == "-w" || a == "--workdir" || a == "--index" {
+		if strings.Contains(a, "=") && strings.HasPrefix(a, "--") {
+			i++
+			continue
+		}
+		if dockerValueFlags[a] || a == "--index" {
 			i += 2
 			continue
 		}
@@ -1061,7 +1086,9 @@ func isTestCommand(argv []string) bool {
 	case "npm", "pnpm", "yarn", "bun":
 		i := 0
 		for i < len(args) && strings.HasPrefix(args[i], "-") {
-			if args[i] == "--prefix" || args[i] == "-C" || args[i] == "--cwd" || args[i] == "--dir" {
+			if args[i] == "--prefix" || args[i] == "-C" || args[i] == "--cwd" || args[i] == "--dir" ||
+				args[i] == "--filter" || args[i] == "-F" || args[i] == "--filter-prod" ||
+				args[i] == "--workspace" || args[i] == "-w" {
 				i += 2
 				continue
 			}
@@ -1071,6 +1098,14 @@ func isTestCommand(argv []string) bool {
 			return false
 		}
 		sub := strings.ToLower(args[i])
+		if bin == "yarn" && sub == "workspace" {
+			// yarn workspace <pkg> <script>
+			i += 2
+			if i >= len(args) {
+				return false
+			}
+			sub = strings.ToLower(args[i])
+		}
 		if sub == "test" || (sub == "t" && (bin == "npm" || bin == "pnpm")) {
 			return true
 		}
@@ -1090,7 +1125,7 @@ func isTestCommand(argv []string) bool {
 				j++
 			}
 			if j < len(args) {
-				return isKnownJSTestRunner(args[j])
+				return isKnownJSTestRunner(args[j]) || isTestCommand(args[j:])
 			}
 			return false
 		}
@@ -1334,4 +1369,21 @@ var v010TestCmd = regexp.MustCompile(`(?i)(^|[\s;&|(/])(pytest|py\.test|python3?
 // RecognisedByV010 reports whether v0.1.0's runner regex matches cmd.
 func RecognisedByV010(cmd string) bool {
 	return v010TestCmd.MatchString(cmd)
+}
+
+// dockerValueFlags are docker / docker compose options that take a separate value.
+var dockerValueFlags = map[string]bool{
+	"-e": true, "--env": true, "--env-file": true, "-u": true, "--user": true,
+	"-w": true, "--workdir": true, "--detach-keys": true, "-v": true, "--volume": true,
+	"-p": true, "--publish": true, "--name": true, "--entrypoint": true, "--network": true,
+	"--net": true, "-h": true, "--hostname": true, "--mount": true, "--platform": true,
+	"-l": true, "--label": true, "--pull": true, "-m": true, "--memory": true,
+	"--cpus": true, "--add-host": true, "-a": true, "--attach": true, "--cidfile": true,
+	"--device": true, "--dns": true, "--expose": true, "--gpus": true, "--ipc": true,
+	"--pid": true, "--restart": true, "--security-opt": true, "--shm-size": true,
+	"--tmpfs": true, "--ulimit": true, "--volumes-from": true, "--link": true,
+	"--log-driver": true, "--log-opt": true, "--stop-signal": true, "--stop-timeout": true,
+	"--cap-add": true, "--cap-drop": true, "--sysctl": true, "--userns": true,
+	"-f": true, "--file": true, "--project-name": true, "--profile": true,
+	"--project-directory": true, "--index": true,
 }

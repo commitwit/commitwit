@@ -36,11 +36,13 @@ PREFIXES = [
     ("if/then", "if [ -d tests ]; then {r}; fi"),
     ("for/do", "for i in 1 2; do {r}; done"),
     ("quoted cd", 'cd "my dir" && {r}'),
+    ("env continuation", "FOO=1 \\\n  BAR=2 \\\n  {r}"),
+    ("cd && continuation", "cd dir && \\\n  {r}"),
 ]
 RUNNERS = [
     "pytest -q", "python -m pytest", "python3 -m unittest", "go test ./...", "npm test",
     "npm run test", "cargo test", "yarn test", "pnpm test", "npx jest", "jest", "vitest run",
-    "bundle exec rspec", "mvn test", "./gradlew test", "make test", "dotnet test", "mix test", "phpunit",
+    "python3.11 -m pytest", "python3.12 -m unittest", "bundle exec rspec", "mvn test", "./gradlew test", "make test", "dotnet test", "mix test", "phpunit",
 ]
 WRAPPERS = [
     ("plain", "{r}"),
@@ -49,6 +51,20 @@ WRAPPERS = [
     ("docker compose exec", "docker compose exec app {r}"),
     ("docker exec", "docker exec c1 {r}"),
     ("noglob", "noglob {r}"),
+    ("docker run", 'docker run --rm -e "X=y" node:20 {r}'),
+    ("docker compose run", 'docker compose run --rm -e "X=y" app {r}'),
+    ("docker exec -e", 'docker exec -e "X=y" c1 {r}'),
+    ("pnpm --filter exec", "pnpm --filter pkg exec {r}"),
+    ("pnpm -r exec", "pnpm -r exec {r}"),
+]
+
+# Extra package-manager workspace forms, combined with every prefix.
+WORKSPACE_FORMS = [
+    "pnpm --filter x test",
+    "pnpm --filter x run test",
+    "npm --workspace x test",
+    "npm -w x test",
+    "yarn workspace x test",
 ]
 # Intended non-run flags (c), appended to a runner.
 NON_RUN_FLAGS = [
@@ -100,6 +116,8 @@ def main():
         cases = []
         for (pn, pt), rn, (wn, wt_) in itertools.product(PREFIXES, RUNNERS, WRAPPERS):
             cases.append((pn, wn, "", pt.replace("{r}", wt_.replace("{r}", rn))))
+        for (pn, pt), wf in itertools.product(PREFIXES, WORKSPACE_FORMS):
+            cases.append((pn, "workspace form", "", pt.replace("{r}", wf)))
         flag_cases = []
         for (pn, pt), rn, fl in itertools.product(PREFIXES, RUNNERS, NON_RUN_FLAGS):
             flag_cases.append((pn, "plain", fl, pt.replace("{r}", rn + " " + fl)))

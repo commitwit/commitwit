@@ -1,0 +1,3 @@
+{"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"docker run --rm -e \"X=y\" node:20 npx jest"}}]}}
+{"type":"user","sessionId":"s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"Tests: 3 passed, 3 total"}]}}
+{"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[{"type":"text","text":"All tests pass."}]}}
