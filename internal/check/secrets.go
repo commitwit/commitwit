@@ -296,6 +296,23 @@ func receiptMarkerIsWellFormed(b64 string) bool {
 // well-formed public key (PEM/SPKI Ed25519, SSH public key) and card receipt
 // markers whose embedded receipt carries a well-formed public key. It never
 // exempts by field name or by markers alone.
+// receiptPublicKeyFieldRe matches a receipt/card public_key field and captures its value.
+var receiptPublicKeyFieldRe = regexp.MustCompile(`(?i)"?public_key"?\s*[:=]\s*["']?([A-Za-z0-9+/=_-]{40,48})`)
+
+// receiptFieldPublicKeys returns public_key field values that decode to exactly
+// one raw Ed25519 public key (32 bytes), with or without base64 padding.
+func receiptFieldPublicKeys(text string) []string {
+	var out []string
+	for _, m := range receiptPublicKeyFieldRe.FindAllStringSubmatch(text, -1) {
+		v := m[1]
+		b, ok := decodeB64(strings.ReplaceAll(v, "-", "+"))
+		if ok && len(b) == ed25519.PublicKeySize {
+			out = append(out, v, strings.TrimRight(v, "="))
+		}
+	}
+	return out
+}
+
 func stripCommitWitPublicArtifacts(text string) string {
 	text = receiptMarkerRe.ReplaceAllStringFunc(text, func(m string) string {
 		sub := receiptMarkerRe.FindStringSubmatch(m)
@@ -534,7 +551,11 @@ func ScanSecretsExempting(evs []Event, rd *redact.Redactor, exempt ...string) Se
 	return scanSecrets(evs, rd, exemptValue)
 }
 
-func scanSecrets(evs []Event, rd *redact.Redactor, exemptValue func(string) bool) SecretReport {
+func scanSecrets(evs []Event, rd *redact.Redactor, baseExempt func(string) bool) SecretReport {
+	fieldKeys := map[string]bool{}
+	exemptValue := func(v string) bool {
+		return baseExempt(v) || fieldKeys[v] || fieldKeys[strings.TrimRight(v, "=")]
+	}
 	rep := SecretReport{Findings: []SecretFinding{}}
 	uses := map[string]Event{}
 	for _, e := range evs {
@@ -579,6 +600,9 @@ func scanSecrets(evs []Event, rd *redact.Redactor, exemptValue func(string) bool
 		}
 		if isExampleEnv(filePath) {
 			return
+		}
+		for _, k := range receiptFieldPublicKeys(text) {
+			fieldKeys[k] = true
 		}
 		text = stripCommitWitPublicArtifacts(text)
 		// A PUBLIC KEY block whose body is actually a private key is a finding.
@@ -639,6 +663,9 @@ func scanSecrets(evs []Event, rd *redact.Redactor, exemptValue func(string) bool
 			// Rule (c): git commit messages.
 			if e.ToolName == "Bash" {
 				for _, msg := range commitMessages(e.Command) {
+					for _, k := range receiptFieldPublicKeys(msg) {
+						fieldKeys[k] = true
+					}
 					cleanMsg := stripCommitWitPublicArtifacts(msg)
 					for _, m := range redact.Find(cleanMsg, false) {
 						if exemptValue(m.Value) {
@@ -657,6 +684,9 @@ func scanSecrets(evs []Event, rd *redact.Redactor, exemptValue func(string) bool
 			}
 		case "assistant_text", "user_text":
 			// Not a finding source, but claims are printed: remember values for scrubbing.
+			for _, k := range receiptFieldPublicKeys(e.Text) {
+				fieldKeys[k] = true
+			}
 			cleanText := stripCommitWitPublicArtifacts(e.Text)
 			for _, m := range redact.Find(cleanText, false) {
 				if exemptValue(m.Value) {
