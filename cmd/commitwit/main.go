@@ -117,8 +117,55 @@ type checkJSON struct {
 	SecretNotes    []check.SecretNote    `json:"secret_notes,omitempty"`
 }
 
+func knownReason(s string) bool {
+	switch s {
+	case "", "no result recorded", "did not run (error without exit code)", "did not run",
+		"piped run without pipefail, exit status masked", "masked exit status (||)",
+		"masked exit status (;)", "masked exit status (subsequent command)",
+		"masked exit status (backgrounded)", "masked exit status":
+		return true
+	}
+	return false
+}
+
+func (a analysis) scrubReason(s string) string {
+	if knownReason(s) {
+		return s
+	}
+	return a.scrub(s)
+}
+
+func (a analysis) scrubDetail(s string) string {
+	switch s {
+	case "", "tests claimed to pass, but no test run is recorded before the claim",
+		"tests claimed to pass, but the last test run failed",
+		"files edited after the last passing run":
+		return s
+	}
+	const prefix = "tests claimed to pass, but the last test run's status is unknown: "
+	if strings.HasPrefix(s, prefix) {
+		return prefix + a.scrubReason(s[len(prefix):])
+	}
+	return a.scrub(s)
+}
+
+func (a analysis) scrubFindings(in []check.Finding) []check.Finding {
+	if len(in) == 0 {
+		return in
+	}
+	out := make([]check.Finding, len(in))
+	for i, f := range in {
+		f.RunID = a.scrub(f.RunID)
+		f.Detail = a.scrubDetail(f.Detail)
+		out[i] = f
+	}
+	return out
+}
+
 // scrubFields applies output scrubbing only to collected/untrusted transcript
 // fields, never to fixed template text, enum values, or signed receipt bytes.
+// Run reasons and finding/note details are currently fixed messages; their exact
+// known text is preserved, and any other (dynamic) content is scrubbed.
 func (a analysis) scrubFields(rep check.Report, sf []check.SecretFinding, sn []check.SecretNote) (check.Report, []check.SecretFinding, []check.SecretNote) {
 	outRep := rep
 	outRep.SessionID = a.scrub(rep.SessionID)
@@ -127,6 +174,7 @@ func (a analysis) scrubFields(rep check.Report, sf []check.SecretFinding, sn []c
 		for i, r := range rep.Runs {
 			r.ToolUseID = a.scrub(r.ToolUseID)
 			r.Command = a.scrub(r.Command)
+			r.Reason = a.scrubReason(r.Reason)
 			outRep.Runs[i] = r
 		}
 	}
@@ -137,6 +185,8 @@ func (a analysis) scrubFields(rep check.Report, sf []check.SecretFinding, sn []c
 			outRep.Claims[i] = c
 		}
 	}
+	outRep.Findings = a.scrubFindings(rep.Findings)
+	outRep.Notes = a.scrubFindings(rep.Notes)
 	var outSF []check.SecretFinding
 	if len(sf) > 0 {
 		outSF = make([]check.SecretFinding, len(sf))
@@ -228,6 +278,9 @@ func runCheck(args []string) int {
 			fmt.Fprintf(&out, "  [%s] rule %s: %s %s at %s\n", f.Check, f.Rule, f.SecretType, f.Placeholder, check.DescribeSecretLocation(f.Location))
 		}
 	}
+	if a.blockUnsafeOutput(out.String()) {
+		return 2
+	}
 	fmt.Print(out.String())
 	if a.flagged() > 0 {
 		return 1
@@ -283,6 +336,9 @@ func runReceipt(args []string) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "commitwit:", err)
 		return 1
+	}
+	if a.blockUnsafeOutput(string(envBytes)) {
+		return 2
 	}
 	if hits := receipt.ScanSecrets(string(envBytes)); len(hits) > 0 {
 		fmt.Fprintln(os.Stderr, "commitwit: refusing to emit receipt: it contains a secret value")
@@ -417,6 +473,10 @@ func runCard(args []string) int {
 
 	cardRep, cardSecrets, cardNotes := a.scrubFields(rep, a.secrets.Findings, a.secrets.Notes)
 	md := card.RenderWithSecrets(cardRep, cardSecrets, envBytes, cardNotes...)
+	// Cards embed the receipt as base64, so also scan the receipt bytes themselves.
+	if a.blockUnsafeOutput(md, string(envBytes)) {
+		return 2
+	}
 	if !*post {
 		fmt.Print(md)
 		return 0
