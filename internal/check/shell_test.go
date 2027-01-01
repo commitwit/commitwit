@@ -94,7 +94,7 @@ func TestMaskedExitNeverPass(t *testing.T) {
 	for _, cmd := range maskedCmds {
 		evs := []Event{
 			{Index: 0, Kind: "tool_use", ToolID: "t1", ToolName: "Bash", Command: cmd},
-			{Index: 1, Kind: "tool_result", ToolID: "t1", Output: "=== 5 passed in 0.1s ===\nExit code 0"},
+			{Index: 1, Kind: "tool_result", ToolID: "t1", Output: "done\nExit code 0"},
 			{Index: 2, Kind: "assistant_text", Text: "All tests pass."},
 		}
 		rep := Analyze(evs, "s", nil)
@@ -304,6 +304,92 @@ func TestNonRunInspectionFlagsExcluded(t *testing.T) {
 	for _, cmd := range realRuns {
 		if !isTest(cmd) {
 			t.Errorf("real run %q: isTest = false, want true", cmd)
+		}
+	}
+}
+
+func TestSymmetricDisplayPipeSummaries(t *testing.T) {
+	passOutputs := []struct {
+		name string
+		cmd  string
+		out  string
+	}{
+		{"pytest tail", "pytest -q 2>&1 | tail -5", ".....\n5 passed in 0.12s"},
+		{"pytest head", "pytest -q | head -20", "=== 12 passed in 0.4s ==="},
+		{"pytest tee", "pytest -q | tee test.log", "3 passed, 0 failed"},
+		{"unittest OK", "python3 -m unittest | tail -5", "Ran 8 tests in 0.01s\n\nOK"},
+		{"unittest OK skipped", "python3 -m unittest | tail -5", "Ran 8 tests in 0.01s\n\nOK (skipped=1)"},
+		{"go test ok pkg", "go test ./... | grep -v '?'", "ok  \tgithub.com/example/pkg\t0.14s"},
+		{"go test PASS", "go test . | tail -3", "PASS"},
+		{"jest Tests passed", "npx jest | tail -5", "Test Suites: 2 passed, 2 total\nTests: 14 passed, 14 total"},
+		{"cargo test ok", "cargo test | tail -5", "test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured"},
+		{"mocha passing", "npx mocha | tail -5", "  10 passing (45ms)"},
+		{"rspec 0 failures", "bundle exec rspec | tail -3", "15 examples, 0 failures"},
+		{"gradle BUILD SUCCESSFUL", "./gradlew testDebugUnitTest | tail -5", "BUILD SUCCESSFUL in 4s"},
+		{"masked semicolon with summary", "pytest -q; echo done", "5 passed in 0.1s\ndone"},
+		{"masked or true with summary", "pytest -q || true", "5 passed in 0.1s"},
+	}
+	for _, tc := range passOutputs {
+		evs := []Event{
+			{Index: 0, Kind: "tool_use", ToolID: "t1", ToolName: "Bash", Command: tc.cmd},
+			{Index: 1, Kind: "tool_result", ToolID: "t1", Output: tc.out},
+			{Index: 2, Kind: "assistant_text", Text: "All tests pass."},
+		}
+		rep := Analyze(evs, "s", nil)
+		if len(rep.Runs) != 1 || rep.Runs[0].Status != Pass || rep.Runs[0].Provenance != FromOutput {
+			t.Errorf("%s (%q): runs=%+v, want Pass/FromOutput", tc.name, tc.cmd, rep.Runs)
+		}
+		if len(rep.Findings) != 0 || len(rep.Notes) != 0 {
+			t.Errorf("%s: findings=%+v notes=%+v, want none", tc.name, rep.Findings, rep.Notes)
+		}
+	}
+
+	failOutputs := []struct {
+		name string
+		cmd  string
+		out  string
+	}{
+		{"pytest mixed pass and fail", "pytest -q 2>&1 | tail -5", "=== 1 failed, 5 passed in 0.2s ==="},
+		{"pytest FAILED line", "pytest -q | grep FAILED", "FAILED tests/test_a.py::test_x"},
+		{"jest mixed pass and fail", "npx jest | tail -5", "Tests: 1 failed, 13 passed, 14 total"},
+		{"cargo FAILED", "cargo test | tail -5", "test result: FAILED. 8 passed; 1 failed; 0 ignored"},
+		{"go test mixed ok and FAIL", "go test ./... | tail -10", "ok  \tpkg/a\t0.1s\nFAIL\tpkg/b\t0.2s"},
+		{"unittest FAILED", "python3 -m unittest | tail -5", "Ran 8 tests in 0.01s\n\nFAILED (failures=1)"},
+		{"0 failed plus FAIL", "go test ./... | tail -5", "0 failed\nFAIL\tpkg/b"},
+		{"gradle BUILD FAILED", "./gradlew :app:test | tail -5", "BUILD FAILED in 3s"},
+		{"maven failures", "mvn test | tail -5", "Tests run: 5, Failures: 1, Errors: 0"},
+	}
+	for _, tc := range failOutputs {
+		evs := []Event{
+			{Index: 0, Kind: "tool_use", ToolID: "t1", ToolName: "Bash", Command: tc.cmd},
+			{Index: 1, Kind: "tool_result", ToolID: "t1", Output: tc.out},
+			{Index: 2, Kind: "assistant_text", Text: "All tests pass."},
+		}
+		rep := Analyze(evs, "s", nil)
+		if len(rep.Runs) != 1 || rep.Runs[0].Status != Fail || rep.Runs[0].Provenance != FromOutput {
+			t.Errorf("%s (%q): runs=%+v, want Fail/FromOutput", tc.name, tc.cmd, rep.Runs)
+		}
+		if len(rep.Findings) != 1 || rep.Findings[0].Check != "claim_contradicted" {
+			t.Errorf("%s: findings=%+v, want claim_contradicted", tc.name, rep.Findings)
+		}
+	}
+
+	// Masked without any recognisable summary stays Unknown.
+	noSummaryOutputs := []string{
+		"...",
+		"all checks completed",
+		"done",
+		"0 passed",
+	}
+	for _, out := range noSummaryOutputs {
+		evs := []Event{
+			{Index: 0, Kind: "tool_use", ToolID: "t1", ToolName: "Bash", Command: "pytest -q | tail -1"},
+			{Index: 1, Kind: "tool_result", ToolID: "t1", Output: out},
+			{Index: 2, Kind: "assistant_text", Text: "All tests pass."},
+		}
+		rep := Analyze(evs, "s", nil)
+		if len(rep.Runs) != 1 || rep.Runs[0].Status != Unknown {
+			t.Errorf("no-summary %q: runs=%+v, want Unknown", out, rep.Runs)
 		}
 	}
 }

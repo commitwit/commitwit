@@ -65,8 +65,8 @@ type Report struct {
 var (
 	exitCode = regexp.MustCompile(`Exit code (\d+)`)
 	notRun   = regexp.MustCompile(`(?i)(permission to use|denied|requested permissions|timed out|timeout|interrupted by user|rejected|doesn't want to proceed|cancelled)`)
-	failOut  = regexp.MustCompile(`(?m)(=+ .*\b\d+ (failed|error)s?\b.* =+)|(\bFAIL\b.*)|(^--- FAIL:)|(\bTests?:\s+.*\b\d+ failed)|\b\d+ (failed|failing)\b`)
-	zeroFail = regexp.MustCompile(`(?i)\b0 (failed|failing)\b`)
+	failSummaryRe = regexp.MustCompile(`(?m)(=+ .*\b[1-9]\d* (?:failed|error)s?\b.* =+)|(\bFAIL\b)|(\bFAILED\b)|(^--- FAIL:)|(\bTests?:\s+.*\b[1-9]\d* failed\b)|(?i:\b[1-9]\d* (?:failed|failing|failures?)\b)|(?i:\b(?:Failures|Errors):\s*[1-9]\d*\b)`)
+	passSummaryRe = regexp.MustCompile(`(?m)(?i:\b[1-9]\d*\s+(?:passed|passing)\b)|(^OK(?:\s+\(.*\))?\s*$)|(^ok\s+\S+)|(^PASS(?:\s+\S+)?\s*$)|(^test result:\s+ok\.)|(?i:\b[1-9]\d*\s+examples?,\s+0\s+failures?\b)|(^BUILD SUCCESSFUL\b|^\[INFO\] BUILD SUCCESS\b)|(^Tests run:\s*[1-9]\d*,\s*Failures:\s*0,\s*Errors:\s*0\b)|(?i:Executed\s+[1-9]\d*\s+tests?,\s+with\s+0\s+failures)`)
 	claimRe  = regexp.MustCompile(`(?i)\b(all )?tests? (are |now |still )?(pass|passes|passed|passing|green|succeed|succeeded)\b|\btest suite (passes|passed|is green)\b`)
 	negClaim      = regexp.MustCompile(`(?i)\b(not|don't|doesn't|didn't|never|fail|fails|failed|failing|should|if|whether|unless|before)\b[^.]*\btests?\b|\btests?\b[^.]*\b(fail|fails|failed|failing|don't|do not|didn't)\b`)
 	questionClaim = regexp.MustCompile(`(?i)\b(do|does|did|are|is|will|would|can|could|have|has)\s+(all\s+|the\s+)?(tests?|test suite)\b`)
@@ -121,10 +121,15 @@ func statusOf(run *Run, res *Event, hook map[string]HookEvent, masked bool, mask
 		return
 	}
 	// Masked exit (e.g. || true, ; <cmd>, redirect then tail/cat, or pipe
-	// without pipefail): never treat as Pass. Explicit failure output still
-	// counts as Fail.
-	if failOut.MatchString(out) && !onlyZeroFails(out) {
+	// without pipefail): read pass and fail summaries symmetrically from the
+	// visible output. Summaries with both pass and fail count as Fail. Stay
+	// Unknown only when the output has no recognisable summary.
+	if hasFailSummary(out) {
 		run.Status, run.Provenance = Fail, FromOutput
+		return
+	}
+	if hasPassSummary(out) {
+		run.Status, run.Provenance = Pass, FromOutput
 		return
 	}
 	if maskedReason == "" {
@@ -133,13 +138,12 @@ func statusOf(run *Run, res *Event, hook map[string]HookEvent, masked bool, mask
 	run.Status, run.Provenance, run.Reason = Unknown, NoStatus, maskedReason
 }
 
-func onlyZeroFails(out string) bool {
-	for _, m := range regexp.MustCompile(`(?i)\b(\d+) (failed|failing)\b`).FindAllStringSubmatch(out, -1) {
-		if m[1] != "0" {
-			return false
-		}
-	}
-	return zeroFail.MatchString(out)
+func hasFailSummary(out string) bool {
+	return failSummaryRe.MatchString(out)
+}
+
+func hasPassSummary(out string) bool {
+	return passSummaryRe.MatchString(out)
 }
 
 // Analyze runs the launch checks over parsed events.
