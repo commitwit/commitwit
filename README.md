@@ -182,4 +182,4 @@ When you run `commitwit card --post --pr <n>`, CommitWit invokes your local `gh`
 - Clear-text file paths: clear-text file paths never leave your laptop (even `--show-paths` is restricted to local `commitwit check`)
 - Your Ed25519 private key (`~/.commitwit/key`)
 
-As a second line of defence, output scrubbing is always enabled on every command, and `commitwit receipt` scans the serialised receipt for common secret patterns and refuses to emit if any match.
+As a second line of defence, collected fields are scrubbed before rendering. With `--secrets`, `check`, `card` and `receipt` then scan the complete rendered output for every collected secret value of at least 8 bytes. If one remains, the command refuses to print, write or post the output, prints a generic error to stderr and exits with code 2. Shorter collected values (4 to 7 bytes) are still scrubbed within fields but are exempt from this final scan, so values such as `pass` do not collide with fixed text. `commitwit receipt` also scans the serialised receipt for common secret patterns and refuses to emit if any match.
