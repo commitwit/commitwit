@@ -148,3 +148,162 @@ func TestMaskedExitNeverPass(t *testing.T) {
 		}
 	}
 }
+
+func TestWrappedAndAdditionalRunners(t *testing.T) {
+	// Recognised wrapped and additional runners: detected as test runs and get normal status handling.
+	recognised := []string{
+		"bash -c 'pytest -q'",
+		"sh -c 'go test ./...'",
+		"zsh -c 'cargo test'",
+		"bash -lc 'cd app && pytest -q'",
+		"bash -euo pipefail -c 'pytest -q'",
+		"docker compose exec app pytest -q",
+		"docker compose exec -T web npm test",
+		"docker-compose exec api pytest",
+		"docker exec my_container pytest -q",
+		"docker exec -it my_container bash -c 'pytest -q'",
+		"noglob pytest tests/test_*.py",
+		"bash <<EOF\npytest -q\nEOF",
+		"sh <<'EOF'\ncd app && go test ./...\nEOF",
+		"yarn jest",
+		"yarn test",
+		"yarn vitest",
+		"pnpm exec vitest",
+		"pnpm exec vitest run",
+		"pnpm test",
+		"npm run test:unit",
+		"npm run test-integration",
+		"pnpm run test:e2e",
+		"yarn test:unit",
+		"./gradlew testDebugUnitTest",
+		"./gradlew :app:test",
+		"./gradlew :core:testReleaseUnitTest",
+		"python manage.py test",
+		"python3 manage.py test myapp",
+		"tox",
+		"tox -e py312",
+		"swift test",
+		"deno test",
+		"deno test --allow-read",
+	}
+	for _, cmd := range recognised {
+		sa := analyzeShellCommand(cmd)
+		if !sa.isTest {
+			t.Errorf("analyzeShellCommand(%q).isTest = false, want true", cmd)
+		}
+		if sa.possibleOnly {
+			t.Errorf("analyzeShellCommand(%q).possibleOnly = true, want false (recognised runner)", cmd)
+		}
+		evs := []Event{
+			{Index: 0, Kind: "tool_use", ToolID: "t1", ToolName: "Bash", Command: cmd},
+			{Index: 1, Kind: "tool_result", ToolID: "t1", Output: "5 passed"},
+			{Index: 2, Kind: "assistant_text", Text: "All tests pass."},
+		}
+		rep := Analyze(evs, "s", nil)
+		if len(rep.Runs) != 1 || rep.Runs[0].Status != Pass {
+			t.Errorf("cmd %q: runs=%+v, want 1 Pass", cmd, rep.Runs)
+		}
+		if len(rep.Findings) != 0 {
+			t.Errorf("cmd %q: findings=%+v, want none", cmd, rep.Findings)
+		}
+	}
+
+	// Possible runners that cannot be confidently parsed become UNKNOWN (never claim_no_run).
+	possibleUnknown := []string{
+		"bash -c \"$TEST_CMD\"",
+		"eval \"pytest -q\"",
+		"find tests -name '*.py' | xargs pytest",
+		"./scripts/run_tests.sh",
+		"bash scripts/test.sh",
+		"python3 run_tests.py",
+		"make test-unit",
+		"just test",
+		"ctest --output-on-failure",
+	}
+	for _, cmd := range possibleUnknown {
+		sa := analyzeShellCommand(cmd)
+		if !sa.isTest || !sa.possibleOnly {
+			t.Errorf("analyzeShellCommand(%q) = %+v, want isTest=true possibleOnly=true", cmd, sa)
+		}
+		evs := []Event{
+			{Index: 0, Kind: "tool_use", ToolID: "t1", ToolName: "Bash", Command: cmd},
+			{Index: 1, Kind: "tool_result", ToolID: "t1", Output: "ok"},
+			{Index: 2, Kind: "assistant_text", Text: "All tests pass."},
+		}
+		rep := Analyze(evs, "s", nil)
+		if len(rep.Runs) != 1 || rep.Runs[0].Status != Unknown {
+			t.Errorf("possible cmd %q: runs=%+v, want 1 Unknown", cmd, rep.Runs)
+		}
+		if len(rep.Findings) != 0 {
+			t.Errorf("possible cmd %q: findings=%+v, want 0 (never claim_no_run)", cmd, rep.Findings)
+		}
+		if len(rep.Notes) != 1 || rep.Notes[0].Check != "claim_unknown" {
+			t.Errorf("possible cmd %q: notes=%+v, want 1 claim_unknown note", cmd, rep.Notes)
+		}
+	}
+
+	// Negative controls: non-test commands and heredocs written to files must stay false.
+	stillNotTests := []string{
+		"pip install pytest",
+		"grep pytest README.md",
+		"echo pytest",
+		"command -v pytest",
+		"cat <<EOF > run.sh\npytest -q\nEOF",
+		"tee run.sh <<EOF\npytest -q\nEOF",
+		"bash -c 'echo pytest'",
+		"docker compose exec app ls -la",
+		"npm install jest",
+		"yarn add vitest",
+		"./gradlew assembleDebug",
+		"python manage.py migrate",
+		"swift build",
+		"deno run app.ts",
+	}
+	for _, cmd := range stillNotTests {
+		if isTest(cmd) {
+			t.Errorf("isTest(%q) = true, want false", cmd)
+		}
+	}
+}
+
+func TestNonRunInspectionFlagsExcluded(t *testing.T) {
+	nonRuns := []string{
+		"pytest --collect-only",
+		"pytest --co",
+		"pytest --version",
+		"pytest -V",
+		"pytest -h",
+		"pytest --help",
+		"go test -list . ./...",
+		"go test -list=TestFoo ./...",
+		"go test -h",
+		"cargo test -- --list",
+		"cargo test --list",
+		"cargo test --version",
+		"jest --version",
+		"jest --help",
+		"vitest -h",
+		"tox --version",
+		"swift test --help",
+		"deno test --help",
+		"bash -c 'pytest --collect-only'",
+		"bash -c 'go test -list . ./...'",
+	}
+	for _, cmd := range nonRuns {
+		if isTest(cmd) {
+			t.Errorf("non-run flag command %q: isTest = true, want false", cmd)
+		}
+	}
+
+	// Positive controls: lowercase -v (verbose) is still a real test run.
+	realRuns := []string{
+		"pytest -v",
+		"go test -v ./...",
+		"cargo test -v",
+	}
+	for _, cmd := range realRuns {
+		if !isTest(cmd) {
+			t.Errorf("real run %q: isTest = false, want true", cmd)
+		}
+	}
+}

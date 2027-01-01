@@ -38,22 +38,100 @@ type pipelineItem struct {
 }
 
 var (
-	envAssignRe = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*=")
-	pythonBinRe = regexp.MustCompile("^python([0-9]+(\\.[0-9]+)*)?$")
+	envAssignRe     = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*=")
+	pythonBinRe     = regexp.MustCompile("^python([0-9]+(\\.[0-9]+)*)?$")
+	testScriptRe    = regexp.MustCompile("(?i)(?:^|[_-])tests?(?:[_-]|\\.|$)")
+	dynamicTestHint = regexp.MustCompile("(?i)\\b(?:pytest|py\\.test|unittest|jest|vitest|mocha|rspec|phpunit|tox|gradlew|gradle|ctest|go\\s+test|cargo\\s+test|npm\\s+(?:run\\s+)?test|pnpm\\s+(?:exec\\s+|run\\s+)?test|yarn\\s+(?:run\\s+)?test|swift\\s+test|deno\\s+test|manage\\.py\\s+test|test[_-]?cmd|run[_-]?tests?)\\b")
 )
 
 type pendingHeredoc struct {
 	delim     string
 	stripTabs bool
+	isShell   bool
+	piped     bool
+	masked    bool
+	reason    string
+	lines     []string
 }
 
-// stripHeredocs removes heredoc bodies and closing delimiter lines from a shell
-// command so text inside a heredoc (e.g. "cat <<EOF\npytest\nEOF") is never
-// mistaken for an executed command.
-func stripHeredocs(cmd string) string {
+type shellHeredoc struct {
+	body   string
+	piped  bool
+	masked bool
+	reason string
+}
+
+// isShellInterpreter reports whether bin (basename, lowercased) is a POSIX-like shell.
+func isShellInterpreter(bin string) bool {
+	switch bin {
+	case "bash", "sh", "zsh", "dash", "ksh":
+		return true
+	}
+	return false
+}
+
+// lineShellHeredocInfo inspects a single command line that introduces a heredoc
+// and reports whether a shell interpreter on that line is receiving the heredoc
+// (e.g. "bash <<EOF", "docker compose exec app sh <<EOF | tail -5"), rather than
+// a file writer like "cat <<EOF > run.sh" or "tee run.sh <<EOF".
+func lineShellHeredocInfo(line string) (isShell, piped, masked bool, reason string) {
+	toks := tokenizeShell(line)
+	items := parsePipelines(toks)
+	for _, item := range items {
+		for stageIdx, sc := range item.cmds {
+			argv := unwrapCommand(sc.argv)
+			if len(argv) == 0 {
+				continue
+			}
+			bin := strings.ToLower(filepath.Base(argv[0]))
+			if !isShellInterpreter(bin) {
+				continue
+			}
+			// If -c is passed, the script comes from -c, not stdin heredoc.
+			if _, hasC := extractShellDashC(argv); hasC {
+				continue
+			}
+			isShell = true
+			if len(item.cmds) > 1 && stageIdx < len(item.cmds)-1 {
+				piped = true
+				masked = true
+				reason = "piped run, status not readable from output"
+			}
+			switch item.followedBy {
+			case tokOr:
+				masked = true
+				if reason == "" {
+					reason = "masked exit status (||)"
+				}
+			case tokSemi:
+				if item.hasNext {
+					masked = true
+					if reason == "" {
+						reason = "masked exit status (;)"
+					}
+				}
+			case tokAmp:
+				masked = true
+				if reason == "" {
+					reason = "masked exit status (backgrounded)"
+				}
+			}
+			return isShell, piped, masked, reason
+		}
+	}
+	return false, false, false, ""
+}
+
+// extractHeredocs removes heredoc bodies and closing delimiter lines from a
+// shell command so text inside a heredoc written to a file (e.g.
+// "cat <<EOF\npytest\nEOF") is never mistaken for an executed command. Heredocs
+// fed directly to a shell interpreter (e.g. "bash <<EOF\npytest\nEOF") are
+// returned separately so they can be recursively analyzed as shell scripts.
+func extractHeredocs(cmd string) (string, []shellHeredoc) {
 	lines := strings.Split(cmd, "\n")
 	var out []string
 	var pending []pendingHeredoc
+	var shellDocs []shellHeredoc
 
 	for _, rawLine := range lines {
 		line := strings.TrimSuffix(rawLine, "\r")
@@ -63,7 +141,17 @@ func stripHeredocs(cmd string) string {
 				check = strings.TrimLeft(check, "\t")
 			}
 			if check == pending[0].delim {
+				if pending[0].isShell {
+					shellDocs = append(shellDocs, shellHeredoc{
+						body:   strings.Join(pending[0].lines, "\n"),
+						piped:  pending[0].piped,
+						masked: pending[0].masked,
+						reason: pending[0].reason,
+					})
+				}
 				pending = pending[1:]
+			} else if pending[0].isShell {
+				pending[0].lines = append(pending[0].lines, line)
 			}
 			continue
 		}
@@ -72,6 +160,7 @@ func stripHeredocs(cmd string) string {
 		inSingle := false
 		inDouble := false
 		atWordStart := true
+		added := 0
 		for i := 0; i < len(line); i++ {
 			c := line[i]
 			if inSingle {
@@ -165,7 +254,16 @@ func stripHeredocs(cmd string) string {
 					j++
 				}
 				if delim.Len() > 0 {
-					pending = append(pending, pendingHeredoc{delim: delim.String(), stripTabs: stripTabs})
+					isShell, piped, masked, reason := lineShellHeredocInfo(line)
+					pending = append(pending, pendingHeredoc{
+						delim:     delim.String(),
+						stripTabs: stripTabs,
+						isShell:   isShell && added == 0,
+						piped:     piped,
+						masked:    masked,
+						reason:    reason,
+					})
+					added++
 				}
 				i = j - 1
 				atWordStart = false
@@ -176,7 +274,12 @@ func stripHeredocs(cmd string) string {
 
 		out = append(out, line)
 	}
-	return strings.Join(out, "\n")
+	return strings.Join(out, "\n"), shellDocs
+}
+
+func stripHeredocs(cmd string) string {
+	s, _ := extractHeredocs(cmd)
+	return s
 }
 
 // tokenizeShell lexes a shell command (with heredoc bodies already stripped)
@@ -322,7 +425,7 @@ func tokenizeShell(cmd string) []shellTok {
 				for i < n && cmd[i] != '"' {
 					if cmd[i] == '\\' && i+1 < n {
 						next := cmd[i+1]
-						if next == '"' || next == '\\' || next == '$' || next == '`' {
+						if next == '"' || next == '\\' || next == '$' || next == 96 {
 							i++
 						}
 					}
@@ -442,23 +545,71 @@ func parsePipelines(toks []shellTok) []pipelineItem {
 }
 
 type shellAnalysis struct {
-	isTest       bool
-	piped        bool
-	masked       bool
-	maskedReason string
+	isTest         bool
+	piped          bool
+	masked         bool
+	maskedReason   string
+	possibleOnly   bool
+	possibleReason string
 }
 
-// analyzeShellCommand parses a Bash command, ignoring heredoc bodies and
-// comments, to determine whether it actually invokes a test runner and whether
-// the test runner's exit status is masked.
+const maxShellRecurseDepth = 8
+
+// analyzeShellCommand parses a Bash command, ignoring non-shell heredoc bodies
+// and comments, to determine whether it invokes a test runner (directly, via a
+// wrapper such as bash -c / docker exec / noglob / shell heredoc, or as a
+// possible unrecognised test runner) and whether its exit status is masked.
 func analyzeShellCommand(cmd string) shellAnalysis {
-	stripped := stripHeredocs(cmd)
+	return analyzeShellCommandDepth(cmd, 0)
+}
+
+func analyzeShellCommandDepth(cmd string, depth int) shellAnalysis {
+	if depth > maxShellRecurseDepth {
+		return shellAnalysis{}
+	}
+	stripped, shellDocs := extractHeredocs(cmd)
 	toks := tokenizeShell(stripped)
 	items := parsePipelines(toks)
 
 	var res shellAnalysis
 	pipefailSet := false
 	errexitSet := false
+
+	applyOuterMask := func(item pipelineItem, stageIdx int, target *shellAnalysis) {
+		if len(item.cmds) > 1 && stageIdx < len(item.cmds)-1 {
+			target.piped = true
+			if !pipefailSet {
+				target.masked = true
+				target.maskedReason = "piped run, status not readable from output"
+			}
+		}
+		switch item.followedBy {
+		case tokOr:
+			target.masked = true
+			if target.maskedReason == "" {
+				target.maskedReason = "masked exit status (||)"
+			}
+		case tokSemi:
+			if item.hasNext {
+				target.masked = true
+				if target.maskedReason == "" {
+					target.maskedReason = "masked exit status (;)"
+				}
+			}
+		case tokNewline:
+			if item.hasNext && !errexitSet {
+				target.masked = true
+				if target.maskedReason == "" {
+					target.maskedReason = "masked exit status (subsequent command)"
+				}
+			}
+		case tokAmp:
+			target.masked = true
+			if target.maskedReason == "" {
+				target.maskedReason = "masked exit status (backgrounded)"
+			}
+		}
+	}
 
 	for _, item := range items {
 		for stageIdx, sc := range item.cmds {
@@ -471,47 +622,135 @@ func analyzeShellCommand(cmd string) shellAnalysis {
 			if isSetErrexit(sc.argv) {
 				errexitSet = true
 			}
-			if !isTestCommand(sc.argv) {
+
+			unwrapped := unwrapCommand(sc.argv)
+			if len(unwrapped) == 0 {
 				continue
 			}
-			res.isTest = true
 
-			if len(item.cmds) > 1 && stageIdx < len(item.cmds)-1 {
-				res.piped = true
-				if !pipefailSet {
-					res.masked = true
-					res.maskedReason = "piped run, status not readable from output"
+			// Recursively parse bash -c / sh -c / zsh -c.
+			if script, ok := extractShellDashC(unwrapped); ok {
+				sub := analyzeShellCommandDepth(script, depth+1)
+				if sub.isTest {
+					wasTest := res.isTest
+					res.isTest = true
+					if !sub.possibleOnly {
+						res.possibleOnly = false
+						res.possibleReason = ""
+					} else if !wasTest {
+						res.possibleOnly = true
+						res.possibleReason = sub.possibleReason
+					}
+					if sub.piped {
+						res.piped = true
+					}
+					if sub.masked {
+						res.masked = true
+						if res.maskedReason == "" {
+							res.maskedReason = sub.maskedReason
+						}
+					}
+					applyOuterMask(item, stageIdx, &res)
+				} else if looksLikeDynamicTestScript(script) {
+					if !res.isTest {
+						res.isTest = true
+						res.possibleOnly = true
+						res.possibleReason = "possible test run (dynamic shell wrapper)"
+					}
+					applyOuterMask(item, stageIdx, &res)
 				}
+				continue
 			}
-			switch item.followedBy {
-			case tokOr:
-				res.masked = true
-				if res.maskedReason == "" {
-					res.maskedReason = "masked exit status (||)"
+
+			if isTestCommand(unwrapped) {
+				res.isTest = true
+				res.possibleOnly = false
+				res.possibleReason = ""
+				applyOuterMask(item, stageIdx, &res)
+				continue
+			}
+
+			if ok, reason := isPossibleTestCommand(unwrapped); ok {
+				if !res.isTest {
+					res.isTest = true
+					res.possibleOnly = true
+					res.possibleReason = reason
 				}
-			case tokSemi:
-				if item.hasNext {
-					res.masked = true
-					if res.maskedReason == "" {
-						res.maskedReason = "masked exit status (;)"
-					}
-				}
-			case tokNewline:
-				if item.hasNext && !errexitSet {
-					res.masked = true
-					if res.maskedReason == "" {
-						res.maskedReason = "masked exit status (subsequent command)"
-					}
-				}
-			case tokAmp:
-				res.masked = true
-				if res.maskedReason == "" {
-					res.maskedReason = "masked exit status (backgrounded)"
-				}
+				applyOuterMask(item, stageIdx, &res)
 			}
 		}
 	}
+
+	// Analyze any heredocs fed directly to a shell interpreter.
+	for _, doc := range shellDocs {
+		sub := analyzeShellCommandDepth(doc.body, depth+1)
+		if !sub.isTest {
+			continue
+		}
+		wasTest := res.isTest
+		res.isTest = true
+		if !sub.possibleOnly {
+			res.possibleOnly = false
+			res.possibleReason = ""
+		} else if !wasTest {
+			res.possibleOnly = true
+			res.possibleReason = sub.possibleReason
+		}
+		if sub.piped || doc.piped {
+			res.piped = true
+		}
+		if sub.masked {
+			res.masked = true
+			if res.maskedReason == "" {
+				res.maskedReason = sub.maskedReason
+			}
+		}
+		if doc.masked && !pipefailSet {
+			res.masked = true
+			if res.maskedReason == "" {
+				res.maskedReason = doc.reason
+			}
+		}
+	}
+
 	return res
+}
+
+func extractShellDashC(argv []string) (string, bool) {
+	if len(argv) < 3 {
+		return "", false
+	}
+	bin := strings.ToLower(filepath.Base(argv[0]))
+	if !isShellInterpreter(bin) {
+		return "", false
+	}
+	for i := 1; i < len(argv); i++ {
+		a := argv[i]
+		if a == "--" {
+			return "", false
+		}
+		if a == "-o" || a == "+o" || ((strings.HasPrefix(a, "-") || strings.HasPrefix(a, "+")) && !strings.HasPrefix(a, "--") && strings.Contains(a[1:], "o")) {
+			i++
+			continue
+		}
+		if a == "-c" || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a[1:], "c")) {
+			if i+1 < len(argv) {
+				return argv[i+1], true
+			}
+			return "", false
+		}
+		if !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "+") {
+			return "", false
+		}
+	}
+	return "", false
+}
+
+func looksLikeDynamicTestScript(script string) bool {
+	if !strings.Contains(script, "$") && !strings.ContainsRune(script, 96) {
+		return false
+	}
+	return dynamicTestHint.MatchString(script)
 }
 
 func isSetPipefail(argv []string) bool {
@@ -542,6 +781,21 @@ func isSetErrexit(argv []string) bool {
 			return true
 		}
 		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg[1:], "e") {
+			return true
+		}
+	}
+	return false
+}
+
+// isNonRunFlag reports whether args contain an inspection/help/version/list
+// flag that prevents the command from actually executing tests.
+func isNonRunFlag(args []string) bool {
+	for _, a := range args {
+		switch a {
+		case "--collect-only", "--co", "--version", "-V", "-h", "--help", "--list", "-list":
+			return true
+		}
+		if strings.HasPrefix(a, "--collect-only=") || strings.HasPrefix(a, "--list=") || strings.HasPrefix(a, "-list=") {
 			return true
 		}
 	}
@@ -586,7 +840,7 @@ func unwrapCommand(argv []string) []string {
 				i++
 			}
 			argv = argv[i:]
-		case "time", "nohup", "exec":
+		case "time", "nohup", "exec", "noglob":
 			i := 1
 			for i < len(argv) && strings.HasPrefix(argv[i], "-") {
 				if argv[i] == "--" {
@@ -644,6 +898,18 @@ func unwrapCommand(argv []string) []string {
 				i++
 			}
 			argv = argv[i:]
+		case "docker":
+			if inner, ok := unwrapDocker(argv[1:]); ok {
+				argv = inner
+			} else {
+				return argv
+			}
+		case "docker-compose":
+			if inner, ok := unwrapDockerCompose(argv[1:]); ok {
+				argv = inner
+			} else {
+				return argv
+			}
 		case "uv", "poetry", "pipenv", "pdm", "hatch", "rye":
 			if len(argv) >= 3 && strings.ToLower(argv[1]) == "run" {
 				i := 2
@@ -669,6 +935,92 @@ func unwrapCommand(argv []string) []string {
 	return argv
 }
 
+func unwrapDocker(args []string) ([]string, bool) {
+	i := 0
+	for i < len(args) && strings.HasPrefix(args[i], "-") {
+		a := args[i]
+		if a == "-H" || a == "--host" || a == "--context" || a == "--config" || a == "-l" || a == "--log-level" {
+			i += 2
+			continue
+		}
+		i++
+	}
+	if i >= len(args) {
+		return nil, false
+	}
+	sub := strings.ToLower(args[i])
+	if sub == "compose" {
+		return unwrapDockerCompose(args[i+1:])
+	}
+	if sub != "exec" {
+		return nil, false
+	}
+	i++
+	for i < len(args) && strings.HasPrefix(args[i], "-") {
+		a := args[i]
+		if a == "-e" || a == "--env" || a == "--env-file" || a == "-u" || a == "--user" || a == "-w" || a == "--workdir" || a == "--detach-keys" {
+			i += 2
+			continue
+		}
+		i++
+	}
+	// Skip <container>.
+	if i >= len(args) {
+		return nil, false
+	}
+	i++
+	if i >= len(args) {
+		return nil, false
+	}
+	return args[i:], true
+}
+
+func unwrapDockerCompose(args []string) ([]string, bool) {
+	i := 0
+	for i < len(args) && strings.HasPrefix(args[i], "-") {
+		a := args[i]
+		if a == "-f" || a == "--file" || a == "-p" || a == "--project-name" || a == "--env-file" || a == "--profile" || a == "--project-directory" {
+			i += 2
+			continue
+		}
+		i++
+	}
+	if i >= len(args) || strings.ToLower(args[i]) != "exec" {
+		return nil, false
+	}
+	i++
+	for i < len(args) && strings.HasPrefix(args[i], "-") {
+		a := args[i]
+		if a == "-e" || a == "--env" || a == "-u" || a == "--user" || a == "-w" || a == "--workdir" || a == "--index" {
+			i += 2
+			continue
+		}
+		i++
+	}
+	// Skip <service>.
+	if i >= len(args) {
+		return nil, false
+	}
+	i++
+	if i >= len(args) {
+		return nil, false
+	}
+	return args[i:], true
+}
+
+func isKnownJSTestRunner(name string) bool {
+	switch strings.ToLower(filepath.Base(name)) {
+	case "jest", "vitest", "mocha", "pytest", "ava", "tap", "uvu":
+		return true
+	}
+	return false
+}
+
+func isTestScriptName(name string) bool {
+	nl := strings.ToLower(name)
+	return nl == "test" || strings.HasPrefix(nl, "test:") || strings.HasPrefix(nl, "test-")
+}
+
 // isTestCommand reports whether argv directly invokes a known test runner.
 func isTestCommand(argv []string) bool {
 	argv = unwrapCommand(argv)
@@ -677,11 +1029,14 @@ func isTestCommand(argv []string) bool {
 	}
 	bin := strings.ToLower(filepath.Base(argv[0]))
 	args := argv[1:]
+	if isNonRunFlag(args) {
+		return false
+	}
 
 	switch bin {
-	case "pytest", "py.test", "jest", "vitest", "mocha", "rspec", "phpunit":
+	case "pytest", "py.test", "jest", "vitest", "mocha", "rspec", "phpunit", "tox":
 		return true
-	case "go":
+	case "go", "swift", "deno", "dotnet", "mix":
 		return len(args) >= 1 && strings.ToLower(args[0]) == "test"
 	case "cargo":
 		i := 0
@@ -702,10 +1057,30 @@ func isTestCommand(argv []string) bool {
 			return false
 		}
 		sub := strings.ToLower(args[i])
-		if sub == "test" {
+		if sub == "test" || (sub == "t" && (bin == "npm" || bin == "pnpm")) {
 			return true
 		}
-		if sub == "run" && i+1 < len(args) && strings.ToLower(args[i+1]) == "test" {
+		if bin != "npm" && isTestScriptName(sub) {
+			return true
+		}
+		if sub == "run" && i+1 < len(args) && isTestScriptName(args[i+1]) {
+			return true
+		}
+		if sub == "exec" || (bin == "bun" && sub == "x") {
+			j := i + 1
+			for j < len(args) && strings.HasPrefix(args[j], "-") {
+				if args[j] == "--" {
+					j++
+					break
+				}
+				j++
+			}
+			if j < len(args) {
+				return isKnownJSTestRunner(args[j])
+			}
+			return false
+		}
+		if bin == "yarn" && isKnownJSTestRunner(sub) {
 			return true
 		}
 		return false
@@ -725,8 +1100,7 @@ func isTestCommand(argv []string) bool {
 		if i >= len(args) {
 			return false
 		}
-		runner := strings.ToLower(filepath.Base(args[i]))
-		return runner == "jest" || runner == "vitest" || runner == "mocha" || runner == "pytest"
+		return isKnownJSTestRunner(args[i])
 	case "bundle":
 		return len(args) >= 2 && strings.ToLower(args[0]) == "exec" && strings.ToLower(filepath.Base(args[1])) == "rspec"
 	case "mvn", "mvnw":
@@ -755,13 +1129,11 @@ func isTestCommand(argv []string) bool {
 			if strings.HasPrefix(a, "-") {
 				continue
 			}
-			if strings.ToLower(a) == "test" {
+			if strings.Contains(strings.ToLower(a), "test") {
 				return true
 			}
 		}
 		return false
-	case "dotnet", "mix":
-		return len(args) >= 1 && strings.ToLower(args[0]) == "test"
 	case "make":
 		for i := 0; i < len(args); i++ {
 			a := args[i]
@@ -789,14 +1161,135 @@ func isTestCommand(argv []string) bool {
 				}
 				return false
 			}
-			if a == "-c" || !strings.HasPrefix(a, "-") {
+			if a == "-c" {
 				return false
 			}
 			if a == "-W" || a == "-X" {
 				i++
+				continue
 			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			// python manage.py test
+			if strings.ToLower(filepath.Base(a)) == "manage.py" && i+1 < len(args) && strings.ToLower(args[i+1]) == "test" {
+				return true
+			}
+			return false
 		}
 	}
 
 	return false
+}
+
+// isPossibleTestCommand catches plausible test invocations that cannot be
+// confidently parsed as a recognised runner (such as eval, xargs, custom test
+// scripts, or less common build/test wrappers). These become unknown-status
+// runs rather than being silently dropped as "no run".
+func isPossibleTestCommand(argv []string) (bool, string) {
+	argv = unwrapCommand(argv)
+	if len(argv) == 0 {
+		return false, ""
+	}
+	rawBin := argv[0]
+	bin := strings.ToLower(filepath.Base(rawBin))
+	args := argv[1:]
+	if isNonRunFlag(args) {
+		return false, ""
+	}
+
+	switch bin {
+	case "eval":
+		joined := strings.Join(args, " ")
+		if dynamicTestHint.MatchString(joined) {
+			return true, "possible test run (eval wrapper)"
+		}
+		return false, ""
+	case "xargs":
+		i := 0
+		for i < len(args) && strings.HasPrefix(args[i], "-") {
+			a := args[i]
+			if a == "-I" || a == "-n" || a == "-P" || a == "-L" || a == "-d" || a == "-s" || a == "-E" {
+				i += 2
+				continue
+			}
+			i++
+		}
+		if i < len(args) && isTestCommand(args[i:]) {
+			return true, "possible test run (xargs wrapper)"
+		}
+		return false, ""
+	case "just", "task", "rake", "sbt", "bazel", "bazelisk", "flutter", "dart", "lein", "ctest":
+		if bin == "ctest" {
+			return true, "possible test run (unrecognised runner: ctest)"
+		}
+		if len(args) >= 1 && strings.Contains(strings.ToLower(args[0]), "test") {
+			return true, "possible test run (unrecognised runner: " + bin + ")"
+		}
+		return false, ""
+	case "make":
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "-C" || a == "-f" || a == "-I" || a == "-o" || a == "-W" {
+				i++
+				continue
+			}
+			if strings.HasPrefix(a, "-") || envAssignRe.MatchString(a) {
+				continue
+			}
+			al := strings.ToLower(a)
+			if strings.Contains(al, "test") || al == "check" {
+				return true, "possible test run (unrecognised make target)"
+			}
+		}
+		return false, ""
+	}
+
+	// Shell running a test script file, e.g. "bash scripts/run_tests.sh".
+	if isShellInterpreter(bin) {
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "-o" || a == "+o" {
+				i++
+				continue
+			}
+			if strings.HasPrefix(a, "-") || strings.HasPrefix(a, "+") {
+				continue
+			}
+			if testScriptRe.MatchString(filepath.Base(a)) {
+				return true, "possible test run (test script)"
+			}
+			return false, ""
+		}
+		return false, ""
+	}
+
+	// python running a test script, e.g. "python run_tests.py".
+	if pythonBinRe.MatchString(bin) {
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "-m" || a == "-c" {
+				return false, ""
+			}
+			if a == "-W" || a == "-X" {
+				i++
+				continue
+			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			if testScriptRe.MatchString(filepath.Base(a)) {
+				return true, "possible test run (test script)"
+			}
+			return false, ""
+		}
+		return false, ""
+	}
+
+	// Direct execution of a test script, e.g. "./run_tests.sh", "scripts/test.sh".
+	if strings.Contains(rawBin, "/") && testScriptRe.MatchString(bin) {
+		return true, "possible test run (test script)"
+	}
+
+	return false, ""
 }

@@ -175,7 +175,11 @@ func Analyze(evs []Event, session string, hook map[string]HookEvent) Report {
 				continue
 			}
 			r := Run{ToolUseID: e.ToolID, Index: e.Index, Command: e.Command, Kind: "test", Piped: sa.piped}
-			statusOf(&r, results[e.ToolID], hook, sa.masked, sa.maskedReason)
+			if sa.possibleOnly {
+				r.Status, r.Provenance, r.Reason = Unknown, NoStatus, sa.possibleReason
+			} else {
+				statusOf(&r, results[e.ToolID], hook, sa.masked, sa.maskedReason)
+			}
 			rep.Runs = append(rep.Runs, r)
 		}
 	}
