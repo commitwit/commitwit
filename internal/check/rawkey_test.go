@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"strings"
 	"testing"
 
 	"github.com/commitwit/commitwit/internal/redact"
@@ -30,7 +31,8 @@ func TestRawBase64PublicKeyFieldExempt(t *testing.T) {
 		t.Errorf("active public key flagged: %+v", sr.Findings)
 	}
 
-	sr = ScanSecrets(bashResult("cat", "public_key = \"gh" + "p_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8\""), redact.New())
+	token := "gh" + "p_" + strings.Repeat("A1b2", 9)
+	sr = ScanSecrets(bashResult("cat", "public_key = \""+token+"\""), redact.New())
 	if len(sr.Findings) == 0 {
 		t.Errorf("token in public_key field was not caught")
 	}

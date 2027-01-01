@@ -62,7 +62,7 @@ func TestWellFormedPublicKeyAndMarkerExempt(t *testing.T) {
 }
 
 func TestPublicKeyExclusionBypassesStillCaught(t *testing.T) {
-	token := "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+	token := "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 
 	// Bypass 1: field name public_key holding a real token must still be caught.
 	sr := ScanSecrets(bashResult("cat config.txt", "public_key = \""+token+"\""), redact.New())
