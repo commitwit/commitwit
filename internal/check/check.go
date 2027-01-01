@@ -355,6 +355,9 @@ func runBasis(r *Run) []string {
 	if r.Status == Unknown && strings.HasPrefix(r.Reason, "possible test run") {
 		b = append(b, "possible_run_unknown")
 	}
+	if r.Status == Unknown && r.Reason == interpreterHeredocReason {
+		b = append(b, "interpreter_heredoc")
+	}
 	return b
 }
 

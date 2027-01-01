@@ -41,3 +41,8 @@ Fixtures added in v0.1.2:
 
 - `testdata/quoted_env_test_script.jsonl` (new, plain + json): `A='x' ./scripts/test.sh`, followed by "All tests pass.". 9cdc7d6 recorded no run and flagged `claim_no_run` (exit 1); the shared assignment parser records an unknown-status `possible test run (test script)` and an unknown-status note (exit 0), as required by D-128 (a).
 - No other existing fixture changed output in this round.
+
+## Interpreter heredocs that execute tests
+
+- `testdata/interpreter_heredoc.jsonl` (new, plain + json): a Python heredoc that reads, replaces and writes a file under `tests/`, followed by a Python heredoc that calls `subprocess.run(["pytest", "-q"])`, then "All tests pass.". 6efc594 recorded no runs; only the second heredoc is now recorded, as an unknown-status `possible test run (interpreter heredoc)` with `interpreter_heredoc` in the note's `basis` (exit 0).
+- No existing fixture changed output in this round.

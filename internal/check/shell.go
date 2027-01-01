@@ -47,6 +47,7 @@ var (
 )
 
 type pendingHeredoc struct {
+	lang      string
 	delim     string
 	stripTabs bool
 	isShell   bool
@@ -130,10 +131,16 @@ func lineShellHeredocInfo(line string) (isShell, piped, masked bool, reason stri
 // fed directly to a shell interpreter (e.g. "bash <<EOF\npytest\nEOF") are
 // returned separately so they can be recursively analyzed as shell scripts.
 func extractHeredocs(cmd string) (string, []shellHeredoc) {
+	stripped, docs, _ := extractHeredocsWithInterpreters(cmd, false)
+	return stripped, docs
+}
+
+func extractHeredocsWithInterpreters(cmd string, collect bool) (string, []shellHeredoc, []interpreterHeredoc) {
 	lines := strings.Split(cmd, "\n")
 	var out []string
 	var pending []pendingHeredoc
 	var shellDocs []shellHeredoc
+	var interpreterDocs []interpreterHeredoc
 
 	for _, rawLine := range lines {
 		line := strings.TrimSuffix(rawLine, "\r")
@@ -143,6 +150,12 @@ func extractHeredocs(cmd string) (string, []shellHeredoc) {
 				check = strings.TrimLeft(check, "\t")
 			}
 			if check == pending[0].delim {
+				if pending[0].lang != "" {
+					interpreterDocs = append(interpreterDocs, interpreterHeredoc{
+						lang: pending[0].lang,
+						body: strings.Join(pending[0].lines, "\n"),
+					})
+				}
 				if pending[0].isShell {
 					shellDocs = append(shellDocs, shellHeredoc{
 						body:   strings.Join(pending[0].lines, "\n"),
@@ -152,7 +165,7 @@ func extractHeredocs(cmd string) (string, []shellHeredoc) {
 					})
 				}
 				pending = pending[1:]
-			} else if pending[0].isShell {
+			} else if pending[0].isShell || pending[0].lang != "" {
 				pending[0].lines = append(pending[0].lines, line)
 			}
 			continue
@@ -257,7 +270,15 @@ func extractHeredocs(cmd string) (string, []shellHeredoc) {
 				}
 				if delim.Len() > 0 {
 					isShell, piped, masked, reason := lineShellHeredocInfo(line)
+					lang := ""
+					if collect {
+						langs := heredocLineInterpreters(line)
+						if added < len(langs) {
+							lang = langs[added]
+						}
+					}
 					pending = append(pending, pendingHeredoc{
+						lang:      lang,
 						delim:     delim.String(),
 						stripTabs: stripTabs,
 						isShell:   isShell && added == 0,
@@ -276,7 +297,7 @@ func extractHeredocs(cmd string) (string, []shellHeredoc) {
 
 		out = append(out, line)
 	}
-	return strings.Join(out, "\n"), shellDocs
+	return strings.Join(out, "\n"), shellDocs, interpreterDocs
 }
 
 func stripHeredocs(cmd string) string {
@@ -606,7 +627,7 @@ func analyzeShellCommandDepth(cmd string, depth int) shellAnalysis {
 		}
 		return shellAnalysis{}
 	}
-	stripped, shellDocs := extractHeredocs(cmd)
+	stripped, shellDocs, interpreterDocs := extractHeredocsWithInterpreters(cmd, true)
 	toks := tokenizeShell(stripped)
 	items := parsePipelines(toks)
 
@@ -748,6 +769,17 @@ func analyzeShellCommandDepth(cmd string, depth int) shellAnalysis {
 			res.masked = true
 			if res.maskedReason == "" {
 				res.maskedReason = doc.reason
+			}
+		}
+	}
+
+	// Preserve existing recognised runs. Other interpreter heredocs are
+	// possible runs only when their body executes a test runner or script.
+	if !res.isTest {
+		for _, doc := range interpreterDocs {
+			if interpreterHeredocRunsTests(doc) {
+				res = shellAnalysis{isTest: true, possibleOnly: true, possibleReason: interpreterHeredocReason}
+				break
 			}
 		}
 	}

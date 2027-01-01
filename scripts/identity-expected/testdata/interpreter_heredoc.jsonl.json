@@ -1,0 +1,40 @@
+{
+  "session_id": "s",
+  "runs": [
+    {
+      "tool_use_id": "t2",
+      "index": 2,
+      "command": "python3 - <<'CW_EOF'\nimport subprocess\nsubprocess.run([\"pytest\", \"-q\"])\nCW_EOF",
+      "kind": "test",
+      "piped": false,
+      "status": "unknown",
+      "status_source": "none",
+      "reason": "possible test run (interpreter heredoc)"
+    }
+  ],
+  "edits": 0,
+  "non_code_edits": 0,
+  "claims": [
+    {
+      "index": 4,
+      "text": "All tests pass"
+    }
+  ],
+  "findings": [],
+  "notes": [
+    {
+      "check": "claim_unknown",
+      "flagged": false,
+      "claim_index": 4,
+      "run_id": "t2",
+      "detail": "tests claimed to pass, but the last test run's status is unknown: possible test run (interpreter heredoc)",
+      "basis": [
+        "last_run_before_claim",
+        "wrapped_run_new_in_v012",
+        "status_unknown",
+        "possible_run_unknown",
+        "interpreter_heredoc"
+      ]
+    }
+  ]
+}

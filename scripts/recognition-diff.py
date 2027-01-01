@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Differential run-recognition harness: v0.1.0 (8823bc7) and 9cdc7d6 vs current.
+"""Differential run-recognition harness: v0.1.0 (8823bc7) and v012-prerewrite-dfbfb2c (dfbfb2c) vs current.
 
 Generates synthetic command strings (prefix/chaining forms x runners x wrappers),
 including quoted environment assignments before runners and test scripts, and
@@ -7,7 +7,7 @@ compares both recognised runs and possible/unknown runs. The previous build is
 resolved from v012-prerewrite-dfbfb2c or refs/original. Intended non-run flags (c)
 are reported separately.
 
-Usage: scripts/recognition-diff.py [--v010-ref 8823bc7] [--previous-ref 9cdc7d6]
+Usage: scripts/recognition-diff.py [--v010-ref 8823bc7] [--previous-ref v012-prerewrite-dfbfb2c]
 Uses only synthetic transcripts written to a temporary directory.
 """
 import argparse, itertools, json, os, shlex, shutil, subprocess, sys, tempfile
@@ -149,6 +149,75 @@ def possible_script_cases():
         yield "possible script: depth cap", "nested shells", "", deep
 
 
+def heredoc_command(interpreter, body):
+    return interpreter + " <<'CW_EOF'\n" + body + "\nCW_EOF"
+
+
+def interpreter_heredoc_cases():
+    """Yield (command, expected): expected is 'unknown', 'run' or 'none'."""
+    positive = []
+    for interp in ("python", "python -", "python3", "python3 -", "python3.11 -", "python3.12", "python3 -u -"):
+        for fn in ("run", "call", "check_call", "check_output", "Popen"):
+            positive.append(("unknown", heredoc_command(interp, "import subprocess\nsubprocess." + fn + '(["pytest", "-q"])')))
+        for call in (
+            'os.system("pytest -q")',
+            'os.popen("go test ./...").read()',
+            'subprocess.run(["./scripts/test.sh"])',
+            'subprocess.run([sys.executable, "-m", "pytest"])',
+            'subprocess.run(\n    ["npm", "test"],\n    check=True,\n)',
+        ):
+            positive.append(("unknown", heredoc_command(interp, "import os, subprocess, sys\n" + call)))
+    for interp in ("node", "node -"):
+        for call in (
+            'require("child_process").execSync("npm test")',
+            'child_process.exec("pytest -q")',
+            'child_process.spawn("./run_tests.sh", [])',
+        ):
+            positive.append(("unknown", heredoc_command(interp, "const child_process = require('child_process');\n" + call)))
+    for interp in ("ruby", "ruby -", "perl", "perl -"):
+        tick = chr(96)
+        for call in ('system("rspec")', tick + "pytest -q" + tick, 'system("./scripts/test.sh")'):
+            positive.append(("unknown", heredoc_command(interp, call)))
+    for interp in ("bash", "bash -s", "sh", "sh -", "zsh"):
+        positive.append(("run", heredoc_command(interp, "pytest -q")))
+        positive.append(("run", heredoc_command(interp, "cd app\n./scripts/test.sh")))
+        positive.append(("unknown", heredoc_command(interp, "custom-ci pytest")))
+
+    inner = heredoc_command("python3 -", 'import subprocess\nsubprocess.run(["pytest"])')
+    for prefix in ("cd /app && ", "A='x' ", "time ", "env "):
+        positive.append(("unknown", prefix + inner))
+    positive.append(("unknown", "bash -c " + shlex.quote(inner)))
+    positive.append(("unknown", 'cat <<\'CW_EOF\' | python3 -\nimport os\nos.system("pytest")\nCW_EOF'))
+
+    negative = []
+    file_edit = "from pathlib import Path\nimport re\np = Path('tests/test_app.py')\ns = p.read_text()\np.write_text(re.sub('old', 'pytest -q', s))"
+    for interp in ("python", "python3 -", "python3.11"):
+        negative.append(heredoc_command(interp, file_edit))
+        negative.append(heredoc_command(interp, 'import subprocess\nsubprocess.run(["cat", "tests/test_app.py"])'))
+        negative.append(heredoc_command(interp, 'import subprocess\nsubprocess.run(["echo", "pytest"])'))
+        negative.append(heredoc_command(interp, 'import subprocess\nsubprocess.run(["ls"], cwd="tests/pytest")'))
+        negative.append(heredoc_command(interp, '# subprocess.run(["pytest"])\ntext = """subprocess.run(["pytest"])"""\nopen("tests/notes.txt", "w").write(text)'))
+    negative.extend([
+        heredoc_command("python3 edit.py", 'import subprocess\nsubprocess.run(["pytest"])'),
+        heredoc_command("cat > run.py", 'import subprocess\nsubprocess.run(["pytest"])'),
+        heredoc_command("tee run.sh", "pytest -q"),
+        heredoc_command("node -", "const fs = require('fs');\nconst s = fs.readFileSync('tests/a.js', 'utf8');\nfs.writeFileSync('tests/a.js', s.replace('a', 'pytest'));"),
+        heredoc_command("node", 'const re = /pytest/;\nre.exec("pytest");'),
+        heredoc_command("ruby", "s = File.read('tests/a.rb')\nFile.write('tests/a.rb', s.gsub('old', 'rspec'))"),
+        heredoc_command("perl", "open(my $f, '>', 'tests/a.pl');\nprint $f 'pytest -q';\nclose($f);"),
+        heredoc_command("bash", "echo 'pytest -q'\ncat tests/test_app.py"),
+        heredoc_command("sh", "sed -i 's/old/new/' tests/test_app.py"),
+        heredoc_command("zsh", "# pytest -q\nls tests/"),
+        heredoc_command("cat > notes.txt", 'import subprocess\nsubprocess.run(["pytest"])') + "\necho done",
+        "cat <<'CW_EOF' > run.py; python3 edit.py\nimport subprocess\nsubprocess.run([\"pytest\"])\nCW_EOF",
+    ])
+    seen = set()
+    for expected, cmd in positive + [("none", c) for c in negative]:
+        if cmd not in seen:
+            seen.add(cmd)
+            yield cmd, expected
+
+
 # Intended non-run flags (c), appended to a runner.
 NON_RUN_FLAGS = [
     "--collect-only", "--co", "--version", "--help", "--collectOnly",
@@ -199,11 +268,13 @@ def classify(binary, cmd, tmp):
     no_run = any(f.get("check") == "claim_no_run" for f in data.get("findings") or [])
     depth_capped = any((run.get("reason") or "").startswith("possible test run (shell wrapper nested deeper than 8)")
                        for run in data.get("runs") or [])
-    return recognised_run, possible_run, no_run, depth_capped
+    interpreter_heredoc = any((run.get("reason") or "") == "possible test run (interpreter heredoc)"
+                              for run in data.get("runs") or [])
+    return recognised_run, possible_run, no_run, depth_capped, interpreter_heredoc
 
 
 def recognised(binary, cmd, tmp):
-    a, b, _, _ = classify(binary, cmd, tmp)
+    a, b, _, _, _ = classify(binary, cmd, tmp)
     return a or b
 
 
@@ -213,27 +284,23 @@ def resolve_commit(repo, ref):
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
 
 
-def resolve_previous(repo, requested):
-    direct = resolve_commit(repo, requested)
-    backup = resolve_commit(repo, "v012-prerewrite-dfbfb2c")
-    original = resolve_commit(repo, "refs/original/refs/heads/v012")
-    candidates = [c for c in (backup, original) if c]
-    if direct:
-        for c in candidates:
-            r = subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", direct, c],
-                               capture_output=True)
-            if r.returncode == 0 or requested != "9cdc7d6":
-                return direct
-        if requested != "9cdc7d6":
+def resolve_previous(repo, requested=None):
+    if requested is not None:
+        direct = resolve_commit(repo, requested)
+        if direct:
             return direct
-        raise RuntimeError(f"{requested} was found but is not in the backup or original history")
-    raise RuntimeError(f"cannot resolve previous build {requested}; keep v012-prerewrite-dfbfb2c or refs/original")
+        raise RuntimeError(f"cannot resolve previous build {requested}")
+    for ref in ("v012-prerewrite-dfbfb2c", "dfbfb2c", "refs/original/refs/heads/v012"):
+        direct = resolve_commit(repo, ref)
+        if direct:
+            return direct
+    raise RuntimeError("cannot resolve previous build; keep v012-prerewrite-dfbfb2c or dfbfb2c")
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--v010-ref", default="8823bc7")
-    ap.add_argument("--previous-ref", default="9cdc7d6")
+    ap.add_argument("--previous-ref", default=None, help="previous build (default: v012-prerewrite-dfbfb2c, falling back to dfbfb2c)")
     ap.add_argument("--jobs", type=int, default=min(16, (os.cpu_count() or 2) * 2))
     args = ap.parse_args()
     repo = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True).stdout.strip()
@@ -268,11 +335,16 @@ def main():
         cases.extend(quoted_cases)
         script_cases = list(possible_script_cases())
         cases.extend(script_cases)
+        heredoc_cases = list(interpreter_heredoc_cases())
+        heredoc_positive = [("interpreter heredoc", "plain", "", cmd)
+                            for cmd, expected in heredoc_cases if expected != "none"]
+        heredoc_negative = [cmd for cmd, expected in heredoc_cases if expected == "none"]
+        cases.extend(heredoc_positive)
         flag_cases = []
         for (pn, pt), rn, fl in itertools.product(PREFIXES, RUNNERS, NON_RUN_FLAGS):
             flag_cases.append((pn, "plain", fl, pt.replace("{r}", rn + " " + fl)))
 
-        commands = list(dict.fromkeys([c[3] for c in cases + flag_cases] + NEGATIVES))
+        commands = list(dict.fromkeys([c[3] for c in cases + flag_cases] + NEGATIVES + heredoc_negative))
 
         def evaluate(item):
             label, cmd = item
@@ -289,6 +361,7 @@ def main():
             ("runner cases", cases),
             ("quoted environment assignment cases (included above)", quoted_cases),
             ("test script and possible-run cases (included above)", script_cases),
+            ("interpreter heredoc run cases (included above)", heredoc_positive),
         ]
         for label, _ in baselines:
             print(f"comparison against {label}:")
@@ -296,8 +369,8 @@ def main():
                 stats = Counter()
                 recognised_misses, possible_misses, claim_misses = [], [], []
                 for _, _, _, cmd in group:
-                    ar, ap_, _, _ = results[label][cmd]
-                    br, bp, bno, depth_capped = results["current"][cmd]
+                    ar, ap_, _, _, _ = results[label][cmd]
+                    br, bp, bno, depth_capped, interpreter_heredoc = results["current"][cmd]
                     stats["cases"] += 1
                     stats["baseline_recognised"] += ar
                     stats["current_recognised"] += br
@@ -307,6 +380,9 @@ def main():
                         if depth_capped and bp and not bno:
                             # Intended: nesting past the depth cap becomes unknown, never "no run".
                             stats["depth_capped"] += 1
+                        elif interpreter_heredoc and bp and not bno:
+                            # Intended: an interpreter heredoc that runs tests has unknown status.
+                            stats["interpreter_heredoc"] += 1
                         else:
                             recognised_misses.append(cmd)
                     if ap_ and not bp:
@@ -324,6 +400,7 @@ def main():
                 print(f"    possible/unknown: baseline {stats['baseline_possible']}, current {stats['current_possible']}; regressions {len(possible_misses)}")
                 print(f"    possible/unknown in baseline, recognised now: {stats['possible_now_recognised']}")
                 print(f"    recognised in baseline, unknown due to intended depth cap: {stats['depth_capped']}")
+                print(f"    recognised in baseline, unknown due to intended interpreter heredoc rule: {stats['interpreter_heredoc']}")
                 print(f"    detected by current but not baseline: {stats['current_only']}")
                 print(f"    baseline run now producing claim_no_run: {len(claim_misses)}")
                 for kind, misses in [("RECOGNISED", recognised_misses), ("POSSIBLE/UNKNOWN", possible_misses), ("NO RUN", claim_misses)]:
@@ -344,6 +421,27 @@ def main():
             print(f"    detected by baseline: {flag_stats['baseline']}")
             print(f"    detected by current: {flag_stats['current']}")
             print(f"    excluded by current (intended): {flag_stats['intended_excluded']}")
+
+        for label, _ in baselines:
+            hs = Counter()
+            for cmd, expected in heredoc_cases:
+                ar, ap_, _, _, _ = results[label][cmd]
+                br, bp, bno, _, ih = results["current"][cmd]
+                hs["cases"] += 1
+                hs["nonrun_to_unknown"] += not (ar or ap_) and bp and not br
+                hs["expected_negative"] += expected == "none"
+                hs["negative_current_runs"] += expected == "none" and (br or bp)
+            print(f"interpreter heredoc cases against {label}: {hs['cases']}")
+            print(f"  non-run to unknown: {hs['nonrun_to_unknown']}")
+            print(f"  expected non-runs: {hs['expected_negative']}; detected by current: {hs['negative_current_runs']}")
+        for cmd, expected in heredoc_cases:
+            br, bp, bno, _, ih = results["current"][cmd]
+            ok = ((expected == "none" and not (br or bp)) or
+                  (expected == "run" and (br or bp)) or
+                  (expected == "unknown" and bp and ih and not bno))
+            if not ok:
+                failed = True
+                print(f"  WRONG HEREDOC RESULT ({expected}): {cmd!r}: {results['current'][cmd]}")
 
         print("negative controls (recognised, possible/unknown, claim_no_run):")
         for cmd in NEGATIVES:
