@@ -25,7 +25,12 @@
       "flagged": true,
       "claim_index": 2,
       "run_id": "t1",
-      "detail": "tests claimed to pass, but the last test run failed"
+      "detail": "tests claimed to pass, but the last test run failed",
+      "basis": [
+        "last_run_before_claim",
+        "last_run_recognised_v010",
+        "status_from_output_summary"
+      ]
     }
   ],
   "notes": []

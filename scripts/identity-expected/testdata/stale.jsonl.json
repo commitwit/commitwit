@@ -25,7 +25,12 @@
       "flagged": true,
       "claim_index": 4,
       "run_id": "t1",
-      "detail": "files edited after the last passing run"
+      "detail": "files edited after the last passing run",
+      "basis": [
+        "last_run_before_claim",
+        "last_run_recognised_v010",
+        "status_from_exit_code"
+      ]
     }
   ],
   "notes": []

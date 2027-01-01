@@ -27,7 +27,12 @@
       "flagged": false,
       "claim_index": 2,
       "run_id": "t1",
-      "detail": "tests claimed to pass, but the last test run's status is unknown: did not run (error without exit code)"
+      "detail": "tests claimed to pass, but the last test run's status is unknown: did not run (error without exit code)",
+      "basis": [
+        "last_run_before_claim",
+        "last_run_recognised_v010",
+        "status_unknown"
+      ]
     }
   ]
 }

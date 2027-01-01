@@ -14,7 +14,10 @@
       "check": "claim_no_run",
       "flagged": true,
       "claim_index": 2,
-      "detail": "tests claimed to pass, but no test run is recorded before the claim"
+      "detail": "tests claimed to pass, but no test run is recorded before the claim",
+      "basis": [
+        "no_run_before_claim"
+      ]
     }
   ],
   "notes": []
