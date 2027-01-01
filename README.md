@@ -53,11 +53,11 @@ By default, `commitwit check`, `commitwit receipt`, and `commitwit card` run the
 - `stale_pass`: files were edited after the last passing test run and before the claim.
 - `claim_unknown` (note only): the last test run's status could not be read.
 
-The benchmark table at https://github.com/commitwit/bench reports results for both v0.1.0 (`checker-2026-12-29`) and v0.1.1 (`d3b39e8`). As a regression gate, CI still runs `scripts/identity-check.sh`, which compares the default `check` output and exit codes on the public `testdata` fixtures against `checker-2026-12-29`. This comparison is limited to those public fixtures and does not mean the two versions behave identically on every transcript.
+The benchmark table, to be published at https://github.com/commitwit/bench, will report results for both v0.1.0 (`checker-2026-12-29`) and v0.1.1 (`d3b39e8`). As a regression gate, CI still runs `scripts/identity-check.sh`, which compares the default `check` output and exit codes on the public `testdata` fixtures against `checker-2026-12-29`. This comparison is limited to those public fixtures and does not mean the two versions behave identically on every transcript.
 
 ### Opt-in secret exposure check (`--secrets`)
 
-The rule-only `secret_exposure` check is **opt-in** (off by default). Enable it with `--secrets` or `COMMITWIT_SECRETS=1` on `check`, `receipt`, or `card`. It inspects only the agent's session transcript and tool output (no LLM judge). See the benchmark results at https://github.com/commitwit/bench for measured precision and false-alarm rates per detector.
+The rule-only `secret_exposure` check is **opt-in** (off by default). Enable it with `--secrets` or `COMMITWIT_SECRETS=1` on `check`, `receipt`, or `card`. It inspects only the agent's session transcript and tool output (no LLM judge). The benchmark results, to be published at https://github.com/commitwit/bench, will give measured precision and false-alarm rates per detector.
 
 When enabled, `secret_exposure` runs three rules:
 
