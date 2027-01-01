@@ -103,6 +103,8 @@ Analyse a Claude Code session JSONL file (and optional hook collector `events.js
 commitwit check --transcript session.jsonl [--events events.jsonl] [--json] [--secrets] [--show-paths]
 ```
 
+**Local JSON output:** without `--secrets` or `--show-paths`, `check --json` is local output. It includes the session ID, tool-use IDs, shell commands and assistant claims. Only specific secret patterns are redacted in this mode, so it may include raw values from the transcript. Do not paste it publicly.
+
 By default, secret exposure findings show a hash of the file path. `--show-paths` also prints the clear-text path of each rule (a) read in local plain and JSON `check` output (when `--secrets` is enabled). It is not available for `receipt` or `card`.
 
 ### 2. `commitwit receipt` and `commitwit verify`
@@ -131,6 +133,10 @@ commitwit card --transcript session.jsonl [--events events.jsonl] [--sha <sha>] 
 commitwit card --transcript session.jsonl --post --pr 42
 ```
 
+The renderer limits cards to 50 rows per section and normally keeps the card within 60,000 bytes. If the final card, including the embedded receipt, exceeds 65,000 bytes, both printing and `--post` refuse with exit code 2.
+
+`card --receipt <file>` accepts a previously generated receipt only if it is strictly valid and its signature verifies against the key selected by `--key` (or the default key). If `--sha` is also given, the receipt must match that commit. The supplied receipt is also scanned for secrets. A failed check exits with code 2.
+
 CommitWit never commits files to your repository.
 
 ### 4. `commitwit --version`
@@ -151,29 +157,57 @@ Use [`commitwit/action@v1`](https://github.com/commitwit/action) to verify embed
     sha: ${{ needs.detect.outputs.sha }}
 ```
 
+The example workflow selects the latest receipt marker from the PR author or the workflow's posting identity whose receipt is for the PR head SHA. Other markers are ignored when at least one passes these checks, so another commenter cannot block verification by adding a bad marker. The workflow exits with code 1 only when receipt markers exist and none passes. If there are no receipt markers, verification is skipped.
+
 See [https://github.com/commitwit/action](https://github.com/commitwit/action) for the full workflow.
 
-## Privacy: what leaves your laptop
+## Privacy
+
+Runs on your machine, with no CommitWit server. Nothing is committed to your repo. The PR card and its signed receipt carry counts, statuses, check names, session timestamps, the commit SHA and tool version, your public signing key, and unsalted hashes of file paths and of the session transcript (with --secrets, also tool names), never your code, commands or output.
 
 Running `commitwit check`, `commitwit receipt`, `commitwit verify`, or `commitwit card` without `--post` performs no network requests; nothing leaves your laptop.
 
 When you run `commitwit card --post --pr <n>`, CommitWit invokes your local `gh` CLI to post or update a single comment on that GitHub pull request. **Only** the following data leaves your laptop in that PR comment:
 
-1. **The allowlisted receipt fields** (base64-encoded inside the hidden HTML comment):
-   - `schema_version` and `predicateType` (`https://agentoutcome.org/predicate/v1`)
-   - `commit_sha` and `tool_version`
-   - `transcript_sha256` (SHA-256 hash of the transcript file)
-   - `counts`: number of test runs, claims, code edits, non-code edits, findings (total and by check name), and unknown-status notes
-   - `runs`: per-run `status` (`pass` / `fail` / `unknown`), `status_source` (`hook exit code` / `transcript exit code` / `read from output` / `unknown`), and `piped` boolean
-   - `timestamps`: receipt generation time and earliest/latest transcript event timestamps
-   - `file_path_hashes`: SHA-256 hashes of edited file paths
-   - Envelope metadata: `algorithm` (`ed25519`), `public_key`, and `signature`
-2. **The PR card Markdown text**:
-   - Headline counts
-   - Finding check names, status provenance labels, and fixed finding descriptions (e.g. `files edited after the last passing run`)
-   - When `--secrets` is enabled: secret exposure findings (rule, secret type, placeholder, step, tool, secret-path pattern class and the first 12 characters of the SHA-256 file path hash)
-   - Unknown-status notes
-   - Per-run status/provenance table
+1. **The allowlisted receipt fields** (base64-encoded inside the hidden HTML comment; encoding is not encryption):
+
+   Envelope:
+   - `algorithm`: the signature algorithm, Ed25519.
+   - `predicateType`: the receipt format identifier (`https://agentoutcome.org/predicate/v1`).
+   - `public_key`: the public half of the key that signed the receipt.
+   - `signature`: the Ed25519 signature over the canonical payload.
+   - `payload`: the signed body containing the fields below.
+
+   Payload:
+   - `schema_version`: the version of the payload schema.
+   - `predicateType`: the same receipt format identifier, repeated inside the signed payload.
+   - `commit_sha`: the git commit to which the receipt is bound.
+   - `tool_version`: the version of CommitWit that generated the receipt.
+   - `transcript_sha256`: the unsalted SHA-256 hash of the transcript file. Anyone holding a transcript can hash it and confirm whether it is the one used.
+   - `counts.runs`: the number of test runs recorded.
+   - `counts.claims`: the number of statements that tests pass.
+   - `counts.edits`: the number of code edits.
+   - `counts.non_code_edits`: the number of edits to docs and other non-code files.
+   - `counts.findings`: the total number of findings.
+   - `counts.notes`: the number of unknown-status notes.
+   - `counts.findings_by_check`: the number of findings for each check name.
+   - `runs[].status`: the result of each test run: `pass`, `fail` or `unknown`.
+   - `runs[].status_source`: where that result came from: hook exit code, transcript exit code, read from output, or unknown.
+   - `runs[].piped`: whether the test output was sent through a pipe.
+   - `timestamps.generated_at`: when the receipt was generated.
+   - `timestamps.first_event`: the earliest timestamp in the session transcript, if present.
+   - `timestamps.last_event`: the latest timestamp in the session transcript, if present.
+   - `file_path_hashes`: SHA-256 hashes of edited file paths. These hashes are **unsalted**, so anyone who guesses a path can hash the guess and confirm whether it matches.
+
+2. **What the PR card renders visibly**:
+   - Headline and total number of findings: a summary of the card.
+   - Counts: test runs, code edits, test-pass claims, findings and unknown-status notes, using the full counts even when rows are omitted.
+   - Findings: each finding's check name, the source of the related test-run status, and a description of the finding.
+   - With `--secrets`, secret exposure rows: the rule, secret type, placeholder (never the secret value), step number, tool name, secret-path pattern class and the first 12 characters of the unsalted file path hash.
+   - Unknown-status notes: the note's check name, status source and description, including the reason the test status is unknown.
+   - With `--secrets`, secret-path read notes: the step number, tool name, secret-path pattern class and the first 12 characters of the unsalted file path hash.
+   - Test runs table: the run number, status, source of that status, and whether the run was piped.
+   - Omission and truncation notes: how many rows were omitted, or that the card was shortened to fit the size limit.
 
 **What never leaves your laptop:**
 - Raw session transcripts, prompts, or assistant messages
