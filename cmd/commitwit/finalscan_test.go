@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"github.com/commitwit/commitwit/internal/card"
-	"github.com/commitwit/commitwit/internal/receipt"
 	"github.com/commitwit/commitwit/internal/check"
+	"github.com/commitwit/commitwit/internal/receipt"
 )
 
 const finalTestSHA = "ad16cef14bb323fd7bc3a4e5d01d9bc94dcb502c"
@@ -371,7 +371,7 @@ func TestFinalScanIgnoresOwnPublicKeyAndReportsCategory(t *testing.T) {
 		`{"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/Users/me/.commitwit/key.pub"}}]}}`,
 		`{"type":"user","sessionId":"s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":` + jsonQuote(string(pubPEM)) + `}]}}`,
 		`{"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"commitwit card"}}]}}`,
-		`{"type":"user","sessionId":"s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":` + jsonQuote(recJSON + "\n" + marker) + `}]}}`,
+		`{"type":"user","sessionId":"s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":` + jsonQuote(recJSON+"\n"+marker) + `}]}}`,
 	}
 	if err := os.WriteFile(transcript, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
