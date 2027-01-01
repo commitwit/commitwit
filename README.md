@@ -46,14 +46,14 @@ go build -o commitwit ./cmd/commitwit
 
 ## Checks
 
-By default, `commitwit check`, `commitwit receipt`, and `commitwit card` run the test-claim checks in v0.1.1 (`d3b39e8`):
+By default, `commitwit check`, `commitwit receipt`, and `commitwit card` run the test-claim checks in v0.1.2:
 
 - `claim_no_run`: the assistant claimed tests pass, but no test run is recorded before the claim.
 - `claim_contradicted`: the assistant claimed tests pass, but the last test run failed.
 - `stale_pass`: files were edited after the last passing test run and before the claim.
-- `claim_unknown` (note only): the last test run's status could not be read.
+- `claim_unknown` (note only): the last test run's status could not be read (including possible test commands that could not be confidently parsed).
 
-The benchmark table, to be published at https://github.com/commitwit/bench, will report results for both v0.1.0 (`checker-2026-12-29`) and v0.1.1 (`d3b39e8`). As a regression gate, CI still runs `scripts/identity-check.sh`, which compares the default `check` output and exit codes on the public `testdata` fixtures against `checker-2026-12-29`. This comparison is limited to those public fixtures and does not mean the two versions behave identically on every transcript.
+The benchmark table, to be published at https://github.com/commitwit/bench, will report results for v0.1.0 (`checker-2026-12-29`), v0.1.1 (`d3b39e8`), and v0.1.2. As a regression gate, CI runs `scripts/identity-check.sh`, which checks every public `testdata` fixture against the committed v0.1.2 expectations in `scripts/identity-expected/` and prints any informational diff against `checker-2026-12-29` (documented in `scripts/identity-expected/CHANGES.md`).
 
 ### Opt-in secret exposure check (`--secrets`)
 
@@ -77,14 +77,15 @@ Claude Code writes one JSONL transcript per session under:
 ~/.claude/projects/<encoded-path>/*.jsonl
 ```
 
-where `<encoded-path>` is your repository's absolute path with `/` replaced by `-` (for example, `/Users/you/code/my-repo` becomes `-Users-you-code-my-repo`).
+where `<encoded-path>` is your repository's absolute path with `/`, `_`, and `.` replaced by `-` (for example, `/Users/you/my_work/v1.0/my-repo` becomes `-Users-you-my-work-v1-0-my-repo`).
 
 To pick the right file for `--transcript`:
 
-1. List the project's transcripts newest first from your repository root:
+1. List `~/.claude/projects` and pick the directory matching your repository path, or compute it from your repository root:
 
    ```bash
-   project_dir="$HOME/.claude/projects/$(pwd | sed 's|/|-|g')"
+   ls ~/.claude/projects
+   project_dir="$HOME/.claude/projects/$(pwd | sed 's|[/_.]|-|g')"
    ls -lt "$project_dir"/*.jsonl
    ```
 
@@ -161,7 +162,14 @@ Use [`commitwit/action@v1`](https://github.com/commitwit/action) to verify embed
     sha: ${{ needs.detect.outputs.sha }}
 ```
 
-The example workflow selects the latest receipt marker from the PR author or the workflow's posting identity whose receipt is for the PR head SHA. Other markers are ignored when at least one passes these checks, so another commenter cannot block verification by adding a bad marker. The workflow exits with code 1 only when receipt markers exist and none passes. If there are no receipt markers, verification is skipped.
+The example workflow selects the latest receipt marker authored by the PR author whose receipt matches the PR head SHA. Markers from non-authors or for earlier commits are ignored, and if no matching receipt for the head SHA exists, verification skips with a notice rather than failing. The workflow exits with code 1 only when a PR-author receipt for the head SHA fails verification.
+
+## Limits
+
+- **PR author only in CI verification:** the example GitHub Action workflow verifies only receipts commented by the PR author. Cards posted on PRs opened by bots or commits pushed by teammates are skipped rather than verified.
+- **`card --post` needs a user `gh` token:** posting a PR card via `commitwit card --post --pr <n>` requires your local authenticated `gh` CLI (a user token), not a workflow `GITHUB_TOKEN`.
+- **Whole session file is scored:** `commitwit check`, `receipt`, and `card` analyse the entire session JSONL file you pass to `--transcript`, not just the most recent turn.
+- **Subagent runs are not seen:** when you check a top-level `<session-id>.jsonl` transcript, test runs that occurred inside separate `agent-*.jsonl` subagent transcripts are not included.
 
 See [https://github.com/commitwit/action](https://github.com/commitwit/action) for the full workflow.
 
@@ -220,4 +228,4 @@ When you run `commitwit card --post --pr <n>`, CommitWit invokes your local `gh`
 - Clear-text file paths: clear-text file paths never leave your laptop (even `--show-paths` is restricted to local `commitwit check`)
 - Your Ed25519 private key (`~/.commitwit/key`)
 
-As a second line of defence, collected fields are scrubbed before rendering. With `--secrets`, `check`, `card` and `receipt` then scan the complete rendered output for every collected secret value of at least 8 bytes. If one remains, the command refuses to print, write or post the output, prints a generic error to stderr and exits with code 2. Shorter collected values (4 to 7 bytes) are still scrubbed within fields but are exempt from this final scan, so values such as `pass` do not collide with fixed text. `commitwit receipt` also scans the serialised receipt for common secret patterns and refuses to emit if any match.
+As a second line of defence, collected fields are scrubbed before rendering. With `--secrets`, `check`, `card` and `receipt` then scan the complete rendered output for every collected secret value of at least 8 bytes. If one remains, the command refuses to print, write or post the output, prints the source category of the match (never the secret value) to stderr, and exits with code 2. Shorter collected values (4 to 7 bytes) are still scrubbed within fields but are exempt from this final scan, so values such as `pass` do not collide with fixed text. `commitwit receipt` also scans the serialised receipt for common secret patterns and refuses to emit if any match.
